@@ -128,9 +128,10 @@ jobs:
             done
           done
 
-  # The SQLite integration cache, with a stub of wp-test-support: as a
-  # dependency (found in composer.lock) and as the root package (found by its
-  # name). The real package is checked when it adopts the workflow.
+  # The SQLite integration cache, with a stub of wp-test-support: as the root
+  # package (found by its name), which runs cold and saves the entry, then as
+  # a dependency (found in composer.lock), which restores it. The real
+  # package is checked when it adopts the workflow.
   sqlite-clear:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -146,7 +147,7 @@ jobs:
             while read -r id; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id"; done
 
   sqlite-dependency:
-    needs: sqlite-clear
+    needs: sqlite-root
     uses: ./.github/workflows/php-library-test.yml
     with:
       working-directory: .github/fixtures/php-library/wordpress-library
@@ -163,7 +164,24 @@ jobs:
     needs: [sqlite-dependency, sqlite-root]
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # read the jobs' logs
     steps:
+      - name: Assert the root run saved the entry and the dependency run restored it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -x
+          log() {
+            id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
+              --jq ".jobs[] | select(.name == \"$1\" and .conclusion == \"success\") | .id")
+            test -n "$id"
+            gh api --allow-escape-sequences "repos/$GITHUB_REPOSITORY/actions/jobs/$id/logs"
+          }
+          log "sqlite-root / PHP 8.3" | grep "Cache saved with key: wp-test-support-sqlite-"
+          log "sqlite-dependency / PHP 8.3" | grep "Cache restored from key: wp-test-support-sqlite-"
+
       # Keyed on the stub's VERSION and SHA256.
       - name: Assert the SQLite integration was cached
         uses: actions/cache/restore@v6
