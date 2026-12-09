@@ -1,0 +1,16 @@
+{
+    "name": "fixture/php-library",
+    "description": "A tiny library the self-test runs the reusable PHP library workflows against.",
+    "license": "MIT",
+    "require": {
+        "php": ">=8.3"
+    },
+    "require-dev": {
+        "johnpbloch/wordpress-core": ">=6.4"
+    },
+    "autoload": {
+        "psr-4": {
+            "Fixture\\PhpLibrary\\": "src/"
+        }
+    }
+}

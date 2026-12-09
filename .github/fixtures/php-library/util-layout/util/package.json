@@ -1,0 +1,7 @@
+{
+  "name": "fixture-util-layout",
+  "private": true,
+  "scripts": {
+    "lint": "node --version"
+  }
+}

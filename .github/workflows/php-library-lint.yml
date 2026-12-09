@@ -1,0 +1,73 @@
+name: PHP library lint
+
+# Reusable workflow: runs a PHP library's CI lint task on the PHP and Node.js
+# versions pinned in its .tool-versions. See "php-library-lint" in the README.
+
+on:
+  workflow_call:
+    inputs:
+      lint-task:
+        type: string
+        default: ci:lint
+        description: |
+          The go-task task that runs the linters, after the workflow has run composer
+          install and npm ci. Defaults to ci:lint rather than lint, so that the task CI
+          runs can differ from the one developers run locally (which may install or fix).
+      node-dependency-path:
+        type: string
+        default: package-lock.json
+        description: |
+          The npm lock file, relative to working-directory. It keys the npm cache, and
+          npm ci runs in its directory. Defaults to the repository root's lock file; a
+          library that keeps its Node.js tooling in util/ passes util/package-lock.json.
+      working-directory:
+        type: string
+        default: .
+        description: |
+          The library's directory (composer.json, Taskfile, .tool-versions), relative to
+          the repository root. Defaults to the root; for monorepos and this repository's
+          self-test.
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version-file: ${{ inputs.working-directory }}/.tool-versions
+          coverage: none
+          tools: composer
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: ${{ inputs.working-directory }}/.tool-versions
+          cache: npm
+          cache-dependency-path: ${{ inputs.working-directory }}/${{ inputs.node-dependency-path }}
+
+      - uses: go-task/setup-task@v2
+        with:
+          repo-token: ${{ github.token }}
+
+      - uses: gebruederheitz/actions/composer-cache/restore@v1
+        with:
+          vendor_path: ${{ inputs.working-directory == '.' && 'vendor' || format('{0}/vendor', inputs.working-directory) }}
+      - run: composer install --no-interaction --no-progress
+      - uses: gebruederheitz/actions/composer-cache/save@v1
+
+      - env:
+          NODE_DEPENDENCY_PATH: ${{ inputs.node-dependency-path }}
+        run: cd "$(dirname "$NODE_DEPENDENCY_PATH")" && npm ci --no-audit --no-fund
+
+      - env:
+          LINT_TASK: ${{ inputs.lint-task }}
+        run: task "$LINT_TASK"

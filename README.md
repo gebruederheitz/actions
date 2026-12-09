@@ -1,7 +1,9 @@
 # Shared GitHub Actions
 
-Reusable composite actions shared across our projects. Reference them from a
-workflow with `uses: gebruederheitz/actions/<action>@<ref>`.
+Reusable composite actions and workflows shared across our projects. Reference an
+action from a step with `uses: gebruederheitz/actions/<action>@<ref>`, and a
+[reusable workflow](#reusable-workflows) from a job with
+`uses: gebruederheitz/actions/.github/workflows/<workflow>.yml@<ref>`.
 
 ## Actions
 
@@ -291,6 +293,163 @@ same three steps. The one-step form:
 - run: composer install
 ```
 
+## Reusable workflows
+
+Whole jobs for the CI of our PHP and WordPress libraries, called as a job. A
+composite action can't carry a matrix or `continue-on-error`.
+
+### PHP support policy
+
+`php-library-test` tests every PHP line the PHP project still supports
+([active or security support](https://www.php.net/supported-versions.php)). The
+list is the default of its `php-versions` input in
+[`.github/workflows/php-library-test.yml`](.github/workflows/php-library-test.yml),
+listed oldest first by convention; a library's `require.php` starts at the oldest
+line, and raising it is a major release of the library.
+
+One row warns (`PHP minimum`), but never fails, when the first version number in
+`require.php` (e.g. `8.3` in `>=8.3` or `^8.3 || ^9.0`) differs from the oldest
+tested line, found by version order whatever the order of `php-versions`. When the
+default list drops a line, every library is affected at once; the warning marks
+the raise as due in its next major release. When changing the list, keep
+`require.php` of the fixture library
+([`.github/fixtures/php-library/library/composer.json`](.github/fixtures/php-library/library/composer.json))
+at its oldest line.
+
+### The CI task contract
+
+Both workflows install the dependencies before they run the library's task, so
+the task needs no install step of its own:
+
+- `php-library-test` runs `composer install`, then adjusts the row: another
+  WordPress version, or the lowest dependencies. Then it runs `task ci:test`.
+- `php-library-lint` runs `composer install` and `npm ci`, then `task ci:lint`.
+
+The task must not undo the row: no `composer update`, no deleting `vendor/`, no
+resetting `composer.json` or `composer.lock`. A `composer install` inside it is
+harmless but redundant: the row's adjustments rewrite `composer.lock`, so the
+install keeps the row's versions.
+
+The tasks default to `ci:test` and `ci:lint`, not `test` and `lint`: CI runs a
+whole matrix, and the task a developer runs locally doesn't have to be the same.
+Define them in the Taskfile, or as a `ci` namespace from an included
+`Taskfile.ci.yaml`.
+
+### `php-library-test`
+
+A native matrix of `php-versions` × `wordpress-versions`, plus the `include` rows.
+Each row:
+
+1. checkout, `shivammathur/setup-php` (`coverage: none`, `tools: composer`),
+   `go-task/setup-task`;
+2. `composer-cache/restore`, `composer install`, `composer-cache/save`, so the
+   cache holds the locked packages;
+3. for a WordPress version other than `locked`:
+   `composer update 'johnpbloch/*' --with-all-dependencies --with "johnpbloch/wordpress-core:<version>.*"`;
+   it leaves `composer.json` alone, so the library's `require-dev` constraints must
+   allow each version tested (e.g. `>=6.4`): the axis tests what they claim;
+4. for `"dependencies": "lowest"`: `composer update --prefer-lowest --with-all-dependencies`;
+5. `task ci:test`.
+
+A `Result` job fails when any row other than a canary failed. Require
+`test / Result` (and `lint / Lint`) in branch protection, not the rows: their
+names, e.g. `test / PHP 8.4, WordPress 6.4`, change with the PHP list.
+
+The inputs' `description` fields in the workflow say when and how to use each
+one, and its format:
+
+| Input                | Default             | In short                                                                 |
+|----------------------|---------------------|--------------------------------------------------------------------------|
+| `php-versions`       | the policy's list   | JSON array of PHP lines as strings, replacing the policy.                |
+| `wordpress-versions` | `'["locked"]'`      | JSON array of WordPress versions; `locked` keeps `composer.lock`.        |
+| `include`            | `'[]'`              | JSON array of extra rows: canaries and a lowest-dependencies row.        |
+| `test-task`          | `ci:test`           | The go-task task that runs the tests.                                    |
+| `working-directory`  | `.`                 | The library's directory, for monorepos and this repository's self-test. |
+
+A lowest-dependencies entry such as `{"php": "8.3", "dependencies": "lowest"}`
+becomes a row of its own because the matrix has a fixed `dependencies: [locked]`
+axis: the entry conflicts with every existing row instead of merging into the PHP
+8.3 rows.
+
+### `php-library-lint`
+
+Runs `task ci:lint` on the PHP and Node.js versions pinned in the library's
+`.tool-versions`, which must list both: `shivammathur/setup-php`
+(`php-version-file`), `actions/setup-node` (`node-version-file`, npm cache),
+go-task, `composer install` between the composer-cache steps, and `npm ci` next to
+the npm lock file.
+
+The inputs' `description` fields in the workflow say more:
+
+| Input                  | Default             | In short                                                                      |
+|------------------------|---------------------|-------------------------------------------------------------------------------|
+| `lint-task`            | `ci:lint`           | The go-task task that runs the linters.                                       |
+| `node-dependency-path` | `package-lock.json` | The npm lock file, relative to `working-directory`; `npm ci` runs next to it. |
+| `working-directory`    | `.`                 | The library's directory, for monorepos and this repository's self-test.      |
+
+### Usage
+
+A PHP library:
+
+```yaml
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    uses: gebruederheitz/actions/.github/workflows/php-library-test.yml@v1
+
+  lint:
+    uses: gebruederheitz/actions/.github/workflows/php-library-lint.yml@v1
+```
+
+A WordPress library, against the locked WordPress and its minimum, with a
+lowest-dependencies row and the next PHP line as a canary:
+
+```yaml
+jobs:
+  test:
+    uses: gebruederheitz/actions/.github/workflows/php-library-test.yml@v1
+    with:
+      wordpress-versions: '["locked", "6.4"]'
+      include: '[{"php": "8.3", "dependencies": "lowest"}, {"php": "8.7", "canary": true}]'
+
+  lint:
+    uses: gebruederheitz/actions/.github/workflows/php-library-lint.yml@v1
+```
+
+An older library with its Node.js tooling in `util/` passes
+`node-dependency-path: util/package-lock.json` to the lint workflow.
+
+### Versions and testing
+
+The workflows are released with the actions (see [Releasing](#releasing)) and
+referenced through the same tags, e.g. `@v1`, so callers on `@v1` follow the PHP
+policy without a commit of their own. They call this repository's composite
+actions at `@v1` too: a reusable workflow can't refer to an action at its own ref,
+so pinning a workflow to `@vX.Y.Z` doesn't pin the `composer-cache` actions.
+
+[`.github/workflows/test-php-library-workflows.yml`](.github/workflows/test-php-library-workflows.yml)
+calls both workflows against the fixture libraries in
+[`.github/fixtures/php-library/`](.github/fixtures/php-library/): the defaults; an
+overridden PHP list with a WordPress 6.4 axis, a canary and a lowest-dependencies
+row; an unordered PHP list; checking the rows, the versions they ran with and the
+PHP minimum warning; and
+the lint workflow on the root layout and with the `util/` override.
+[`.github/workflows/actionlint.yml`](.github/workflows/actionlint.yml) lints every
+workflow; run `task lint` for the same locally.
+
 ## Releasing
 
 Releases are cut locally with [release-it](https://github.com/release-it/release-it)
@@ -311,6 +470,7 @@ This prompts for the next semantic version (based on the current one), creates a
 pushes the `vX.Y.Z` tag, publishes a GitHub release, and force-moves the floating
 major tag (e.g. `v1`) to the new release so consumers pinned to `@v1` pick it up.
 
-> Consumers pin to the major tag, e.g. `uses: gebruederheitz/actions/cached-asdf@v1`.
+> Consumers pin to the major tag, e.g. `uses: gebruederheitz/actions/cached-asdf@v1`
+> or `uses: gebruederheitz/actions/.github/workflows/php-library-test.yml@v1`.
 > If moving the major tag ever fails after a release, re-run it manually:
 > `task major-tag TAG=v1.2.0`.

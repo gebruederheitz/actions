@@ -1,0 +1,134 @@
+name: PHP library tests
+
+# Reusable workflow: runs a PHP library's CI test task on each PHP line and
+# WordPress version. See "php-library-test" in the README.
+
+on:
+  workflow_call:
+    inputs:
+      # The PHP support policy: every minor line the PHP project still
+      # supports (active or security support), listed oldest first by
+      # convention. A library's require.php starts at the oldest line.
+      php-versions:
+        type: string
+        default: '["8.3", "8.4", "8.5", "8.6"]'
+        description: |
+          The PHP minor lines to test, as a JSON array of strings, e.g. '["8.4", "8.5"]'.
+          Replaces the default, which is the support policy: the lines PHP still supports.
+          Pass it only to deviate from the policy, e.g. to keep testing a line until the
+          library's next major release. Use strings: the number 8.10 reads as 8.1.
+          Any order; the PHP minimum check compares require.php with the oldest line.
+      wordpress-versions:
+        type: string
+        default: '["locked"]'
+        description: |
+          The WordPress versions to cross with every PHP line, as a JSON array of strings,
+          e.g. '["locked", "6.4"]'. "locked" keeps the version in composer.lock; anything
+          else is a WordPress minor that a row switches to through Composer: it updates
+          johnpbloch/* (core, and the johnpbloch/wordpress metapackage where used) without
+          changing composer.json. The library's require-dev constraints must allow every listed
+          version, e.g. ">=6.4".
+      include:
+        type: string
+        default: "[]"
+        description: |
+          Extra matrix rows, as a JSON array of objects. Two kinds of row are supported:
+          - A canary, e.g. {"php": "8.7", "canary": true}: a PHP line tested early; it
+            may fail without failing the workflow or its Result check.
+          - Lowest dependencies, e.g. {"php": "8.3", "dependencies": "lowest"}: a row of
+            its own that runs composer update --prefer-lowest --with-all-dependencies,
+            testing the floors of every constraint in composer.json.
+          A row may also set "wordpress" (default: composer.lock's version). Keys other
+          than php, wordpress, dependencies and canary have no effect.
+          Example: '[{"php": "8.3", "dependencies": "lowest"}, {"php": "8.7", "canary": true}]'
+      test-task:
+        type: string
+        default: ci:test
+        description: |
+          The go-task task that runs the tests, after the workflow has installed the
+          dependencies and adjusted them to the row. It must not undo that (no composer
+          update, no deleting vendor/). Defaults to ci:test rather than test, so that
+          the task CI runs on every row can differ from the one developers run locally.
+      working-directory:
+        type: string
+        default: .
+        description: |
+          The library's directory (composer.json, Taskfile), relative to the repository
+          root. Defaults to the root; for monorepos and this repository's self-test.
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: PHP ${{ matrix.php }}${{ matrix.wordpress && matrix.wordpress != 'locked' && format(', WordPress {0}', matrix.wordpress) || '' }}${{ matrix.dependencies == 'lowest' && ', lowest' || '' }}${{ matrix.canary == true && ', canary' || '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: ${{ matrix.canary == true }}
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ${{ fromJSON(inputs.php-versions) }}
+        wordpress: ${{ fromJSON(inputs.wordpress-versions) }}
+        # A fixed axis, so that an include row with "dependencies": "lowest"
+        # conflicts with every existing row and becomes a row of its own.
+        dependencies: [locked]
+        include: ${{ fromJSON(inputs.include) }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the PHP minimum
+        if: strategy.job-index == 0
+        env:
+          PHP_VERSIONS: ${{ inputs.php-versions }}
+        run: |
+          oldest=$(jq -r '.[]' <<<"$PHP_VERSIONS" | sort -V | head -n 1)
+          minimum=$(jq -r '.require.php // ""' composer.json | grep -oE '[0-9]+\.[0-9]+' | head -n 1 || true)
+          [ "$minimum" = "$oldest" ] || echo "::warning title=PHP minimum::composer.json requires PHP ${minimum:-(none)}, but the oldest tested line is $oldest."
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+          tools: composer
+
+      - uses: go-task/setup-task@v2
+        with:
+          repo-token: ${{ github.token }}
+
+      # Saved right after the install, so the cache holds the locked packages.
+      - uses: gebruederheitz/actions/composer-cache/restore@v1
+        with:
+          vendor_path: ${{ inputs.working-directory == '.' && 'vendor' || format('{0}/vendor', inputs.working-directory) }}
+      - run: composer install --no-interaction --no-progress
+      - uses: gebruederheitz/actions/composer-cache/save@v1
+
+      - name: Use WordPress ${{ matrix.wordpress }}
+        if: matrix.wordpress && matrix.wordpress != 'locked'
+        env:
+          WORDPRESS: ${{ matrix.wordpress }}
+        run: composer update 'johnpbloch/*' --with-all-dependencies --no-interaction --with "johnpbloch/wordpress-core:${WORDPRESS}.*"
+
+      - name: Use the lowest dependencies
+        if: matrix.dependencies == 'lowest'
+        run: composer update --prefer-lowest --with-all-dependencies --no-interaction
+
+      - env:
+          TEST_TASK: ${{ inputs.test-task }}
+        run: task "$TEST_TASK"
+
+  # One stable check name for branch protection; the rows change with the PHP
+  # list. needs.test.result ignores rows with continue-on-error (canaries).
+  result:
+    name: Result
+    needs: test
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          TEST: ${{ needs.test.result }}
+        run: test "$TEST" = success
