@@ -42,8 +42,16 @@ jobs:
       wordpress-versions: '["locked", "6.4"]'
       include: '[{"php": "8.6", "canary": true}, {"php": "8.4", "dependencies": "lowest"}]'
 
+  # An unordered list whose oldest line is the fixture's minimum: no warning,
+  # although the first line listed is newer.
+  unordered:
+    uses: ./.github/workflows/php-library-test.yml
+    with:
+      working-directory: .github/fixtures/php-library/library
+      php-versions: '["8.5", "8.3"]'
+
   assert:
-    needs: [default, override]
+    needs: [default, override, unordered]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -59,21 +67,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DEFAULT: ${{ needs.default.result }}
           OVERRIDE: ${{ needs.override.result }}
+          UNORDERED: ${{ needs.unordered.result }}
         run: |
           set -x
           test "$DEFAULT" = success
           test "$OVERRIDE" = success
+          test "$UNORDERED" = success
 
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
-            --jq '.jobs[] | select(.name | test("^(default|override) / ")) | [.id, .name, .conclusion] | @tsv' > jobs.tsv
+            --jq '.jobs[] | select(.name | test("^(default|override|unordered) / ")) |
+              [.id, .name, .conclusion, ([.steps[] | select(.name == "Check the PHP minimum" and .conclusion == "success")] | length)] | @tsv' > jobs.tsv
           cat jobs.tsv
           defaults=$(yq '.on.workflow_call.inputs["php-versions"].default' .github/workflows/php-library-test.yml)
-          oldest=$(jq -r '.[0]' <<<"$defaults")
-          test "$(cut -f2- jobs.tsv | sort)" = "$({
+          test "$(cut -f2,3 jobs.tsv | sort)" = "$({
             jq -r '.[] | "default / PHP \(.)\tsuccess"' <<<"$defaults"
             # The lowest row is a row of its own, not merged into the PHP 8.4 rows.
             printf 'override / PHP %s\tsuccess\n' 8.4 '8.4, WordPress 6.4' 8.5 '8.5, WordPress 6.4' '8.4, lowest' '8.6, canary'
-            printf '%s / Result\tsuccess\n' default override
+            printf 'unordered / PHP %s\tsuccess\n' 8.5 8.3
+            printf '%s / Result\tsuccess\n' default override unordered
           } | sort)"
 
           id() { awk -F '\t' -v name="$1" '$2 == name { print $1 }' jobs.tsv; }
@@ -90,10 +101,19 @@ jobs:
           ran_with "PHP 8.4, lowest" 8.4 '6\.4\.0'
           ran_with "PHP 8.6, canary" 8.6 "${locked//./\\.}"
 
-          # The minimum check runs in each call's first row.
-          warnings() { gh api "repos/$GITHUB_REPOSITORY/check-runs/$(id "$1")/annotations" --jq '[.[] | select(.title == "PHP minimum")] | length'; }
-          test "$(warnings "default / PHP $oldest")" = 0
-          test "$(warnings "override / PHP 8.4")" = 1
+          # The minimum check runs in one row of each call; count its warnings
+          # across all rows of the call.
+          for call in default override unordered; do
+            test "$(awk -F '\t' -v call="$call / " 'index($2, call) == 1 { n += $4 } END { print n }' jobs.tsv)" = 1
+          done
+          warnings() { # <call>
+            awk -F '\t' -v call="$1 / " 'index($2, call) == 1 { print $1 }' jobs.tsv | while read -r job; do
+              gh api "repos/$GITHUB_REPOSITORY/check-runs/$job/annotations" --jq '.[] | select(.title == "PHP minimum") | .message'
+            done | tee /dev/stderr | wc -l
+          }
+          test "$(warnings default)" = 0
+          test "$(warnings override)" = 1
+          test "$(warnings unordered)" = 0
 
   # The fixture's lint task checks the PHP and Node.js versions against its
   # .tool-versions; its Node.js tooling is at the root, the default layout.

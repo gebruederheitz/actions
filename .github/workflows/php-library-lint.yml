@@ -6,11 +6,27 @@ name: PHP library lint
 on:
   workflow_call:
     inputs:
-      lint-task: { type: string, default: "ci:lint" }
-      # The npm lock file, relative to working-directory; npm ci runs next to it.
-      node-dependency-path: { type: string, default: package-lock.json }
-      # For monorepos and this repository's self-test.
-      working-directory: { type: string, default: "." }
+      lint-task:
+        type: string
+        default: ci:lint
+        description: |
+          The go-task task that runs the linters, after the workflow has run composer
+          install and npm ci. Defaults to ci:lint rather than lint, so that the task CI
+          runs can differ from the one developers run locally (which may install or fix).
+      node-dependency-path:
+        type: string
+        default: package-lock.json
+        description: |
+          The npm lock file, relative to working-directory. It keys the npm cache, and
+          npm ci runs in its directory. Defaults to the repository root's lock file; a
+          library that keeps its Node.js tooling in util/ passes util/package-lock.json.
+      working-directory:
+        type: string
+        default: .
+        description: |
+          The library's directory (composer.json, Taskfile, .tool-versions), relative to
+          the repository root. Defaults to the root; for monorepos and this repository's
+          self-test.
 
 permissions:
   contents: read
