@@ -265,6 +265,8 @@ jobs:
       # extracted plugin, so the package's own SqliteIntegration class fetches
       # and verifies the release. The key is the release and checksum it pins.
       # Any problem here only warns: the tests then download it themselves.
+      # The cache path is spelled the same in every step: it is part of the
+      # cache entry's version, and ~ and $HOME don't match.
       - name: Look for wp-test-support
         id: sqlite
         run: |
@@ -284,7 +286,6 @@ jobs:
             echo $class::VERSION, "-", $class::SHA256;
           '); then
             echo "key=wp-test-support-sqlite-$RUNNER_OS-$pin" >> "$GITHUB_OUTPUT"
-            echo "path=$HOME/.cache/wp-test-support-sqlite" >> "$GITHUB_OUTPUT"
           else
             echo "::warning title=SQLite integration cache::This version of $package has no SqliteIntegration class with VERSION, SHA256 and directory(); the SQLite integration is not cached."
           fi
@@ -294,15 +295,14 @@ jobs:
         if: steps.sqlite.outputs.key != ''
         uses: actions/cache/restore@v6
         with:
-          path: ${{ steps.sqlite.outputs.path }}
+          path: ~/.cache/wp-test-support-sqlite
           key: ${{ steps.sqlite.outputs.key }}
 
       - name: Provide the SQLite integration
         id: sqlite-provide
         if: steps.sqlite.outputs.key != ''
-        env:
-          CACHE_DIRECTORY: ${{ steps.sqlite.outputs.path }}
         run: |
+          CACHE_DIRECTORY=~/.cache/wp-test-support-sqlite
           # shellcheck disable=SC2016 # PHP code
           if directory=$(php -r '
             require "vendor/autoload.php";
@@ -318,7 +318,7 @@ jobs:
         if: steps.sqlite-provide.outputs.directory != '' && steps.sqlite-restore.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
-          path: ${{ steps.sqlite.outputs.path }}
+          path: ~/.cache/wp-test-support-sqlite
           key: ${{ steps.sqlite.outputs.key }}
 
       - name: Run the tests

@@ -122,7 +122,7 @@ jobs:
               id=$(awk -F '\t' -v name="override / PHP $php, WordPress $version" '$2 == name && $3 == "success" { print $1 }' jobs.tsv)
               test -n "$id"
               # The fixture's test prints the psr/log version it ran with.
-              gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$id/logs" > job.log
+              gh api --allow-escape-sequences "repos/$GITHUB_REPOSITORY/actions/jobs/$id/logs" > job.log
               if [ "$version" = locked ]; then pattern='psr/log 3\.'; else pattern='psr/log 1\.1\.'; fi
               grep -E "PHP ${php}\.[0-9]+, ${pattern}[0-9]+: ok" job.log
             done
