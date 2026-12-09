@@ -1,0 +1,26 @@
+name: actionlint
+
+# Lints every workflow with actionlint, including the shell scripts in their
+# run steps (shellcheck ships with the image). Locally: task lint.
+
+on:
+  pull_request:
+    paths: &paths
+      - .github/workflows/**
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  actionlint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Run actionlint
+        run: docker run --rm --volume "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.12 -color

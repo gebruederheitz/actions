@@ -196,7 +196,7 @@ jobs:
           test "$(node --version)" = "v$(requested nodejs)"
           # asdf tools work outside the directory of the .tool-versions file.
           cd "$RUNNER_TEMP"
-          shellcheck --version | grep -q "version: $(requested shellcheck)"
+          grep -q "version: $(requested shellcheck)" <<<"$(shellcheck --version)"
           test "$(python --version)" = "Python $(requested python)"
 
   asdf-warm:
