@@ -346,9 +346,7 @@ One plan job builds the matrix and runs the minimum check, then one job per row:
 3. for WordPress versions other than `locked`:
    `composer require --dev --no-interaction --update-with-all-dependencies` with each
    of `wordpress-packages` pinned to `<version>.*`;
-4. the SQLite integration cache, when the library uses
-   [wp-test-support](https://github.com/gebruederheitz/wp-test-support) (see below);
-5. `task <test-task>`.
+4. `task <test-task>`.
 
 Canary rows run with `continue-on-error`: a failing canary shows as failed in the
 run, but doesn't fail the workflow. They run on the first entry of
@@ -357,25 +355,6 @@ run, but doesn't fail the workflow. They run on the first entry of
 Jobs are named after their row, e.g. `test / PHP 8.4` or, with WordPress versions,
 `test / PHP 8.4, WordPress 6.4`. Required status checks in branch protection use
 these names.
-
-#### SQLite integration cache
-
-wp-test-support downloads WordPress's SQLite integration on its first run. The
-workflow detects the package without an input, by the library's `composer.lock` (or
-its own name, for wp-test-support itself), because it applies to every library that
-uses the package and costs nothing for the others. When found, it
-
-- reads the release and checksum the installed package pins
-  (`SqliteIntegration::VERSION` and `SHA256`) as the cache key;
-- restores `~/.cache/wp-test-support-sqlite`, outside `vendor/`;
-- calls the package's own `SqliteIntegration::directory()` with that directory, which
-  downloads and verifies the release on a miss, and saves the cache right away;
-- sets `WP_TEST_SUPPORT_SQLITE_DIR` for the tests to the extracted plugin.
-
-`WP_TEST_SUPPORT_SQLITE_DIR` names an extracted plugin, not a cache directory, which
-is why the package itself fills it. If any of this fails, for instance because a
-version of the package has no such class, the step warns and leaves the variable
-unset: the tests then download the integration themselves.
 
 #### Inputs
 
@@ -447,8 +426,9 @@ jobs:
     uses: gebruederheitz/actions/.github/workflows/php-library-lint.yml@v1
 ```
 
-A WordPress library that tests with wp-test-support, against the locked WordPress
-and its minimum, and with the next PHP line as a canary:
+A WordPress library that tests with
+[wp-test-support](https://github.com/gebruederheitz/wp-test-support), against the
+locked WordPress and its minimum, and with the next PHP line as a canary:
 
 ```yaml
 jobs:
@@ -462,9 +442,8 @@ jobs:
     uses: gebruederheitz/actions/.github/workflows/php-library-lint.yml@v1
 ```
 
-The SQLite integration cache needs no input. Libraries that require
-`johnpbloch/wordpress` as well as `johnpbloch/wordpress-core` pass both in
-`wordpress-packages`.
+Libraries that require `johnpbloch/wordpress` as well as `johnpbloch/wordpress-core`
+pass both in `wordpress-packages`.
 
 ### Versions and testing
 
@@ -477,8 +456,7 @@ at its own ref.
 calls both workflows by local path against the fixture libraries in
 [`.github/fixtures/php-library/`](.github/fixtures/php-library/): the default and an
 overridden list, a canary that fails without failing the call, the minimum warnings,
-the WordPress switch (with a small package standing in for WordPress), and the SQLite
-cache with a stub of wp-test-support. Its `plan` job runs the plan step against a
+and the WordPress switch (with a small package standing in for WordPress). Its `plan` job runs the plan step against a
 table of `require.php` constraints and inputs
 ([`check-plan.sh`](.github/fixtures/php-library/check-plan.sh)).
 [`.github/workflows/actionlint.yml`](.github/workflows/actionlint.yml) lints every

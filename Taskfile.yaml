@@ -5,7 +5,7 @@ tasks:
     desc: Lint the workflows with actionlint (which runs shellcheck on their run steps), as CI does.
     cmds:
       - actionlint
-      - shellcheck .github/fixtures/php-library/check-plan.sh .github/fixtures/php-library/wp-test-support-stub/check-sqlite-dir.sh
+      - shellcheck .github/fixtures/php-library/check-plan.sh
 
   release:
     desc: Create a new release interactively (pick the next semver, tag, and publish).
