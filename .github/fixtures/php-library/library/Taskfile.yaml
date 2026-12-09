@@ -1,14 +1,13 @@
 version: "3"
 
 tasks:
-  test:
+  ci:test:
     desc: Run the fixture's tests on the PHP in use
     cmds:
       - php tests/check.php
 
-  # Checks that the lint workflow set up the versions pinned in .tool-versions
-  # and the Node.js tooling at the root.
-  lint:
+  # Checks that the lint workflow set up the versions pinned in .tool-versions.
+  ci:lint:
     desc: Lint the fixture
     cmds:
       - php -l src/Greeting.php
@@ -16,4 +15,4 @@ tasks:
         pinned() { awk -v tool="$1" '$1 == tool { print $2 }' .tool-versions; }
         test "$(php -r 'echo PHP_MAJOR_VERSION . "." . PHP_MINOR_VERSION;')" = "$(pinned php | cut -d. -f1,2)"
         test "$(node --version)" = "v$(pinned nodejs)"
-      - npm ci && npm run lint
+      - npm run lint

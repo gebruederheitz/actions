@@ -1,10 +1,10 @@
 version: "3"
 
 tasks:
-  # There is no package-lock.json at the root, so the lint workflow only gets
-  # here when node-dependency-path points at util/.
-  lint:
+  # No package-lock.json at the root: the lint workflow's npm cache and npm ci
+  # only get this far when node-dependency-path points at util/.
+  ci:lint:
     desc: Lint the fixture
     cmds:
       - test ! -e package-lock.json
-      - cd util && npm ci && npm run lint
+      - cd util && npm run lint

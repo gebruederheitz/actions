@@ -6,7 +6,7 @@
         "php": ">=8.3"
     },
     "require-dev": {
-        "psr/log": "^3.0"
+        "johnpbloch/wordpress-core": ">=6.4"
     },
     "autoload": {
         "psr-4": {

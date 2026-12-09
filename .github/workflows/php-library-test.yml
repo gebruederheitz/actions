@@ -1,328 +1,92 @@
 name: PHP library tests
 
-# Reusable workflow: runs a PHP library's test task on every supported PHP line,
-# optionally crossed with WordPress versions. See "php-library-test" in the
-# README for the inputs, the PHP support policy and caller examples.
+# Reusable workflow: runs a PHP library's CI test task on each PHP line and
+# WordPress version. See "php-library-test" in the README.
 
 on:
   workflow_call:
     inputs:
-      php-versions:
-        description: >
-          JSON array of PHP lines to test, e.g. '["8.4", "8.5"]'. Replaces the
-          default list (DEFAULT_PHP_VERSIONS below). Empty: the default list.
-        type: string
-        default: ""
-      canary-php-versions:
-        description: >
-          JSON array of PHP lines to test without blocking, e.g. '["8.7"]'.
-          Their rows run with continue-on-error, on the first WordPress version.
-        type: string
-        default: "[]"
-      wordpress-versions:
-        description: >
-          JSON array of WordPress versions, e.g. '["locked", "6.4"]'. "locked"
-          keeps composer.lock; any other version is required with Composer
-          before the tests.
-        type: string
-        default: '["locked"]'
-      wordpress-packages:
-        description: >
-          JSON array of the Composer packages pinned to the WordPress version in
-          rows other than "locked".
-        type: string
-        default: '["johnpbloch/wordpress-core"]'
-      lowest-packages:
-        description: >
-          JSON array of Composer packages to test at the lowest versions
-          composer.json allows, e.g. '["phpunit/phpunit"]'. Non-empty: one more
-          row, on the oldest tested PHP line and the first WordPress version,
-          runs composer update --prefer-lowest --with-all-dependencies on them.
-        type: string
-        default: "[]"
-      test-task:
-        description: The go-task task that runs the tests.
-        type: string
-        default: test
-      working-directory:
-        description: >
-          The library's directory (composer.json, Taskfile), relative to the
-          repository root.
-        type: string
-        default: .
-      timeout-minutes:
-        description: Timeout of each test job.
-        type: number
-        default: 30
-    outputs:
-      php-versions:
-        description: The PHP lines tested (JSON array), without the canaries.
-        value: ${{ jobs.plan.outputs.php-versions }}
-      php-minimum:
-        description: >
-          The PHP line require.php in composer.json starts at, e.g. "8.3";
-          empty when it couldn't be read.
-        value: ${{ jobs.plan.outputs.php-minimum }}
-      warnings:
-        description: >
-          JSON array of the minimum check's warnings: "minimum-differs-from-default",
-          "minimum-not-tested", "minimum-unknown". Empty array: none.
-        value: ${{ jobs.plan.outputs.warnings }}
-
-env:
-  # The PHP lines tested by default: every line the PHP project still supports
-  # (https://www.php.net/supported-versions.php), oldest first. A line is
-  # dropped up to about a month before its end of life, and a new one added
-  # once it is released. This is the single source of truth for the policy;
-  # .github/workflows/test-php-library-workflows.yml checks the fixture
-  # library against it.
-  DEFAULT_PHP_VERSIONS: '["8.3", "8.4", "8.5", "8.6"]'
+      # The PHP support policy: every line PHP still supports, oldest first.
+      # Libraries require the oldest line as their PHP minimum.
+      php-versions: { type: string, default: '["8.3", "8.4", "8.5", "8.6"]' }
+      wordpress-versions: { type: string, default: '["locked"]' }
+      include: { type: string, default: "[]" }
+      test-task: { type: string, default: "ci:test" }
+      # For monorepos and this repository's self-test.
+      working-directory: { type: string, default: "." }
 
 permissions:
   contents: read
 
 jobs:
-  # Builds the matrix and checks the library's PHP minimum once, so its
-  # warnings appear once rather than on every row.
-  plan:
-    name: Plan
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      matrix: ${{ steps.plan.outputs.matrix }}
-      php-versions: ${{ steps.plan.outputs.php-versions }}
-      php-minimum: ${{ steps.plan.outputs.php-minimum }}
-      warnings: ${{ steps.plan.outputs.warnings }}
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
-
-      - name: Plan the matrix and check the PHP minimum
-        id: plan
-        env:
-          PHP_VERSIONS: ${{ inputs.php-versions }}
-          CANARY_PHP_VERSIONS: ${{ inputs.canary-php-versions }}
-          WORDPRESS_VERSIONS: ${{ inputs.wordpress-versions }}
-          WORDPRESS_PACKAGES: ${{ inputs.wordpress-packages }}
-          LOWEST_PACKAGES: ${{ inputs.lowest-packages }}
-          WORKING_DIRECTORY: ${{ inputs.working-directory }}
-        run: |
-          set -euo pipefail
-
-          fail() { echo "::error title=PHP library tests::$1"; exit 1; }
-
-          # A JSON array of "major.minor" strings. Numbers are refused: JSON
-          # reads 8.10 as 8.1.
-          php_lines() { # <input name> <json> <may be empty>
-            jq -e --argjson empty "$3" '
-              type == "array" and ($empty or length > 0)
-              and all(.[]; type == "string" and test("^[0-9]+\\.[0-9]+$"))' <<<"$2" >/dev/null 2>&1 ||
-              fail "$1 must be a JSON array of PHP lines as strings, e.g. '[\"8.4\", \"8.5\"]' (got: $2)."
-          }
-
-          php_lines DEFAULT_PHP_VERSIONS "$DEFAULT_PHP_VERSIONS" false
-          if [ -n "$PHP_VERSIONS" ]; then
-            php_lines php-versions "$PHP_VERSIONS" false
-            versions=$PHP_VERSIONS
-          else
-            versions=$DEFAULT_PHP_VERSIONS
-          fi
-          php_lines canary-php-versions "$CANARY_PHP_VERSIONS" true
-          jq -e 'type == "array" and length > 0
-            and all(.[]; type == "string" and test("^(locked|[0-9]+(\\.[0-9]+)*)$"))' <<<"$WORDPRESS_VERSIONS" >/dev/null 2>&1 ||
-            fail "wordpress-versions must be a JSON array of \"locked\" and version strings, e.g. '[\"locked\", \"6.4\"]' (got: $WORDPRESS_VERSIONS)."
-          # Package names start with a letter or digit, so none reaches
-          # Composer as an option.
-          packages() { # <input name> <json> <may be empty>
-            jq -e --argjson empty "$3" '
-              type == "array" and ($empty or length > 0)
-              and all(.[]; type == "string" and test("^[a-z0-9][^\\s:]*/[^\\s:]+$"))' <<<"$2" >/dev/null 2>&1 ||
-              fail "$1 must be a JSON array of Composer package names (got: $2)."
-          }
-          packages wordpress-packages "$WORDPRESS_PACKAGES" false
-          packages lowest-packages "$LOWEST_PACKAGES" true
-
-          # Each line once, in the order given. A canary that is also a tested
-          # line is dropped rather than refused: the default list may take it
-          # up in a release, without a commit on the caller's side.
-          # shellcheck disable=SC2016 # jq code
-          distinct='reduce .[] as $line ([]; if any(.[]; . == $line) then . else . + [$line] end)'
-          versions=$(jq -c "$distinct" <<<"$versions")
-          canaries=$(jq -c --argjson tested "$versions" "$distinct | map(select(. as \$line | any(\$tested[]; . == \$line) | not))" <<<"$CANARY_PHP_VERSIONS")
-          if [ "$canaries" != "$(jq -c "$distinct" <<<"$CANARY_PHP_VERSIONS")" ]; then
-            echo "::notice title=PHP library tests::Canary lines that are tested anyway run as regular rows only: $(jq -c . <<<"$CANARY_PHP_VERSIONS") minus $(jq -c . <<<"$versions")."
-          fi
-          oldest_tested=$(jq -r '.[]' <<<"$versions" | sort -V | head -n 1)
-
-          matrix=$(jq -c -n \
-            --argjson php "$versions" \
-            --argjson canary "$canaries" \
-            --argjson wordpress "$WORDPRESS_VERSIONS" \
-            --argjson lowest "$LOWEST_PACKAGES" \
-            --arg oldest "$oldest_tested" '
-            ($wordpress != ["locked"]) as $show_wordpress
-            | [$php[] as $p | $wordpress[] as $w | {php: $p, wordpress: $w, canary: false, lowest: false}]
-              + (if $lowest == [] then [] else [{php: $oldest, wordpress: $wordpress[0], canary: false, lowest: true}] end)
-              + [$canary[] | {php: ., wordpress: $wordpress[0], canary: true, lowest: false}]
-            | map(. + {label: ("PHP " + .php
-                + (if $show_wordpress then ", WordPress " + .wordpress else "" end)
-                + (if .lowest then ", lowest dependencies" else "" end)
-                + (if .canary then ", canary" else "" end))})
-            | {include: .}')
-
-          # The minimum check: warnings only. Raising a library's PHP minimum
-          # is a major release, so a default list that moves on must not
-          # fail every library at once.
-          warnings=()
-          warn() { echo "::warning title=PHP minimum::$2"; warnings+=("$1"); }
-
-          oldest() { jq -r '.[]' <<<"$1" | sort -V | head -n 1; }
-          # The lowest PHP line a constraint allows, for the forms in use:
-          # ">=8.3", "^8.3", "~8.3", ">=8.3 <9", "8.3.*", alternatives joined
-          # with "||". Anything else (">8.2", "*", two lower bounds) fails.
-          minor_bound='^(>=|\^|~|==?)?v?([0-9]+)\.([0-9]+)(\.([0-9]+|\*))*$'
-          major_bound='^(>=|\^|~)?v?([0-9]+)(\.\*)?$'
-          upper_bound='^<=?v?[0-9]'
-          lower_bound() {
-            local constraint part first term line best=""
-            constraint=$(sed -E 's/(>=|<=|!=|[<>=^~])[[:space:]]+/\1/g' <<<"$1")
-            while IFS= read -r part; do
-              read -r -a terms <<<"${part//,/ }"
-              [ "${#terms[@]}" -gt 0 ] || return 1
-              first=${terms[0]}
-              if [[ $first =~ $minor_bound ]]; then
-                line="${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
-              elif [[ $first =~ $major_bound ]]; then
-                line="${BASH_REMATCH[2]}.0"
-              else
-                return 1
-              fi
-              for term in "${terms[@]:1}"; do
-                [[ $term =~ $upper_bound ]] || return 1
-              done
-              best=$(printf '%s\n' ${best:+"$best"} "$line" | sort -V | head -n 1)
-            done < <(sed -E 's/[[:space:]]*\|\|?[[:space:]]*/\n/g' <<<"$constraint")
-            [ -n "$best" ] && echo "$best"
-          }
-
-          minimum=""
-          composer_json="$WORKING_DIRECTORY/composer.json"
-          constraint=$(jq -r '.require.php // empty' "$composer_json" 2>/dev/null || true)
-          if [ -z "$constraint" ]; then
-            warn minimum-unknown "$composer_json has no require.php, so the PHP minimum wasn't checked."
-          elif ! minimum=$(lower_bound "$constraint"); then
-            minimum=""
-            warn minimum-unknown "Could not read the PHP minimum from require.php \"$constraint\" in $composer_json, so it wasn't checked. Supported forms: >=8.3, ^8.3, ~8.3, >=8.3 <9."
-          else
-            default_oldest=$(oldest "$DEFAULT_PHP_VERSIONS")
-            if [ "$minimum" != "$default_oldest" ]; then
-              if [ "$(printf '%s\n' "$minimum" "$default_oldest" | sort -V | head -n 1)" = "$minimum" ]; then
-                warn minimum-differs-from-default "require.php allows PHP $minimum, but the support policy's oldest line is PHP $default_oldest. Raise the minimum to $default_oldest in the next major release."
-              else
-                warn minimum-differs-from-default "require.php starts at PHP $minimum, but the support policy still covers PHP $default_oldest."
-              fi
-            fi
-            if ! jq -e --arg line "$minimum" 'index($line) != null' <<<"$versions" >/dev/null; then
-              warn minimum-not-tested "PHP $minimum, the minimum in require.php, is not among the tested lines $(jq -c . <<<"$versions")."
-            fi
-          fi
-
-          {
-            echo "matrix=$matrix"
-            echo "php-versions=$(jq -c . <<<"$versions")"
-            echo "php-minimum=$minimum"
-            echo "warnings=$(jq -c -n '$ARGS.positional' --args -- "${warnings[@]}")"
-          } >> "$GITHUB_OUTPUT"
-
-          {
-            echo "| PHP lines | Canaries | WordPress | PHP minimum |"
-            echo "|---|---|---|---|"
-            echo "| $(jq -r 'join(", ")' <<<"$versions") | $(jq -r 'join(", ")' <<<"$canaries") | $(jq -r 'join(", ")' <<<"$WORDPRESS_VERSIONS") | ${minimum:-unknown} |"
-          } >> "$GITHUB_STEP_SUMMARY"
-
   test:
-    name: ${{ matrix.label }}
-    needs: plan
+    name: PHP ${{ matrix.php }}${{ matrix.wordpress && matrix.wordpress != 'locked' && format(', WordPress {0}', matrix.wordpress) || '' }}${{ matrix.dependencies == 'lowest' && ', lowest' || '' }}${{ matrix.canary == true && ', canary' || '' }}
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.timeout-minutes }}
-    # A canary may fail without failing the workflow.
-    continue-on-error: ${{ matrix.canary }}
+    timeout-minutes: 30
+    continue-on-error: ${{ matrix.canary == true }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+      matrix:
+        php: ${{ fromJSON(inputs.php-versions) }}
+        wordpress: ${{ fromJSON(inputs.wordpress-versions) }}
+        # A fixed axis, so that an include row with "dependencies": "lowest"
+        # conflicts with every existing row and becomes a row of its own.
+        dependencies: [locked]
+        include: ${{ fromJSON(inputs.include) }}
     defaults:
       run:
         working-directory: ${{ inputs.working-directory }}
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
 
-      - name: Set up PHP ${{ matrix.php }}
-        uses: shivammathur/setup-php@v2
+      - name: Check the PHP minimum
+        if: strategy.job-index == 0
+        env:
+          OLDEST: ${{ fromJSON(inputs.php-versions)[0] }}
+        run: |
+          minimum=$(jq -r '.require.php // ""' composer.json | grep -oE '[0-9]+\.[0-9]+' | head -n 1 || true)
+          [ "$minimum" = "$OLDEST" ] || echo "::warning title=PHP minimum::composer.json requires PHP ${minimum:-(none)}, but the oldest tested line is $OLDEST."
+
+      - uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
           coverage: none
           tools: composer
 
-      - name: Set up go-task
-        uses: go-task/setup-task@v2
+      - uses: go-task/setup-task@v2
         with:
           repo-token: ${{ github.token }}
 
-      # Saved right after the install and before the WordPress switch, so the
-      # entry always holds the locked packages.
-      - name: Restore Composer packages
-        uses: gebruederheitz/actions/composer-cache/restore@v1
+      # Saved right after the install, so the cache holds the locked packages.
+      - uses: gebruederheitz/actions/composer-cache/restore@v1
         with:
-          # Spelled "vendor" for the root, as composer-cache's default: the
-          # path is part of the cache entry's version.
           vendor_path: ${{ inputs.working-directory == '.' && 'vendor' || format('{0}/vendor', inputs.working-directory) }}
-
-      - name: Install PHP dependencies
-        run: composer install --no-interaction --no-progress
-
-      - name: Save Composer packages
-        uses: gebruederheitz/actions/composer-cache/save@v1
+      - run: composer install --no-interaction --no-progress
+      - uses: gebruederheitz/actions/composer-cache/save@v1
 
       - name: Use WordPress ${{ matrix.wordpress }}
-        if: matrix.wordpress != 'locked'
+        if: matrix.wordpress && matrix.wordpress != 'locked'
         env:
           WORDPRESS: ${{ matrix.wordpress }}
-          PACKAGES: ${{ inputs.wordpress-packages }}
-        run: |
-          mapfile -t requirements < <(jq -r --arg version "$WORDPRESS" '.[] | "\(.):\($version).*"' <<<"$PACKAGES")
-          composer require --dev --no-interaction --update-with-all-dependencies -- "${requirements[@]}"
+        run: composer update 'johnpbloch/*' --with-all-dependencies --no-interaction --with "johnpbloch/wordpress-core:${WORDPRESS}.*"
 
-      # The floors in composer.json: the listed packages and their
-      # dependencies at the lowest versions it allows.
       - name: Use the lowest dependencies
-        if: matrix.lowest
-        env:
-          PACKAGES: ${{ inputs.lowest-packages }}
-        run: |
-          mapfile -t packages < <(jq -r '.[]' <<<"$PACKAGES")
-          composer update --no-interaction --prefer-lowest --with-all-dependencies -- "${packages[@]}"
+        if: matrix.dependencies == 'lowest'
+        run: composer update --prefer-lowest --with-all-dependencies --no-interaction
 
-      - name: Run the tests
-        env:
+      - env:
           TEST_TASK: ${{ inputs.test-task }}
         run: task "$TEST_TASK"
 
-  # The one check to require in branch protection: its name doesn't change
-  # when the PHP lines do. Canary rows can't fail it, since their
-  # continue-on-error keeps needs.test.result at success.
+  # One stable check name for branch protection; the rows change with the PHP
+  # list. needs.test.result ignores rows with continue-on-error (canaries).
   result:
     name: Result
-    needs: [plan, test]
+    needs: test
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Check the plan and every row but the canaries
-        env:
-          PLAN: ${{ needs.plan.result }}
+      - env:
           TEST: ${{ needs.test.result }}
-        run: |
-          echo "Plan: $PLAN, test rows: $TEST"
-          test "$PLAN" = success
-          test "$TEST" = success
+        run: test "$TEST" = success

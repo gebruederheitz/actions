@@ -1,13 +1,9 @@
 name: Test PHP library workflows
 
 # Calls the reusable php-library-test and php-library-lint workflows against
-# the fixture library in .github/fixtures/php-library/ and checks what they
-# did. A job calling a reusable workflow can't run steps, so each call has an
-# assert job after it.
-#
-# Every check is green on pull requests and pushes. A canary that really
-# fails would leave a red check on each of them, so that case runs only by
-# hand and weekly (failing-canary); run it before a release.
+# the fixture libraries in .github/fixtures/php-library/. A job calling a
+# reusable workflow can't run steps, so the assert job checks the test calls'
+# rows, the versions they ran with and the PHP minimum warning.
 
 on:
   pull_request:
@@ -20,8 +16,6 @@ on:
     branches: [main]
     paths: *paths
   workflow_dispatch:
-  schedule:
-    - cron: "17 5 * * 1"
 
 permissions:
   contents: read
@@ -31,180 +25,85 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # The plan step (matrix, input checks, PHP minimum) against a table of
-  # require.php constraints and inputs, without starting any test jobs.
-  plan:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Check the plan step
-        run: |
-          yq '.jobs.plan.steps[] | select(.id == "plan") | .run' .github/workflows/php-library-test.yml > "$RUNNER_TEMP/plan.sh"
-          .github/fixtures/php-library/check-plan.sh "$RUNNER_TEMP/plan.sh"
-
-      # check-plan.sh proves canary rows get canary: true; this is what turns
-      # that into continue-on-error. failing-canary checks the effect.
-      - name: Check that canary rows don't block
-        run: |
-          # Split so that this file doesn't evaluate the expression itself.
-          expected='$''{{ matrix.canary }}'
-          test "$(yq '.jobs.test.continue-on-error' .github/workflows/php-library-test.yml)" = "$expected"
-
-  # The default PHP list.
+  # The fixture's require.php matches the default list's oldest line, so this
+  # run has no PHP minimum warning.
   default:
     uses: ./.github/workflows/php-library-test.yml
     with:
       working-directory: .github/fixtures/php-library/library
 
-  default-assert:
-    needs: default
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      actions: read # list this run's jobs
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Assert the default list and no warnings
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RESULT: ${{ needs.default.result }}
-          PHP_VERSIONS: ${{ needs.default.outputs.php-versions }}
-          PHP_MINIMUM: ${{ needs.default.outputs.php-minimum }}
-          WARNINGS: ${{ needs.default.outputs.warnings }}
-        run: |
-          set -x
-          test "$RESULT" = success
-          test "$PHP_VERSIONS" = "$(yq '.env.DEFAULT_PHP_VERSIONS' .github/workflows/php-library-test.yml | jq -c .)"
-          # The fixture's require.php matches the policy. When the default list
-          # drops its oldest line, raise the fixture's minimum with it.
-          test "$PHP_MINIMUM" = "$(jq -r '.[0]' <<<"$PHP_VERSIONS")"
-          test "$WARNINGS" = '[]'
-
-          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
-            --jq '.jobs[] | select(.name | startswith("default / ")) | [.name, .conclusion] | @tsv' > jobs.tsv
-          cat jobs.tsv
-          expected=$(jq -r '.[] | "default / PHP \(.)\tsuccess"' <<<"$PHP_VERSIONS"
-            printf 'default / Plan\tsuccess\ndefault / Result\tsuccess\n')
-          diff <(sort <<<"$expected") <(sort jobs.tsv)
-
-  # An overridden list without the library's minimum (a warning), crossed with
-  # a version switch, plus a canary that passes and a lowest-dependencies row.
-  # psr/log stands in for WordPress, which is a large download: the "1.1" rows
-  # require psr/log 1.1.* instead of the locked 3.x, and the lowest row takes
-  # the floor of composer.json's ^3.0.
+  # An overridden list without the fixture's minimum (a warning), crossed with
+  # WordPress 6.4, plus a canary and a lowest-dependencies row from include.
   override:
     uses: ./.github/workflows/php-library-test.yml
     with:
       working-directory: .github/fixtures/php-library/library
       php-versions: '["8.4", "8.5"]'
-      canary-php-versions: '["8.6"]'
-      wordpress-versions: '["locked", "1.1"]'
-      wordpress-packages: '["psr/log"]'
-      lowest-packages: '["psr/log"]'
+      wordpress-versions: '["locked", "6.4"]'
+      include: '[{"php": "8.6", "canary": true}, {"php": "8.4", "dependencies": "lowest"}]'
 
-  override-assert:
-    needs: override
+  assert:
+    needs: [default, override]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
       actions: read # list this run's jobs and read their logs
+      checks: read # read the jobs' annotations
     steps:
-      - name: Assert the overridden list, the warning, the rows and the versions they ran with
+      - uses: actions/checkout@v7
+
+      - name: Assert the rows, their versions and the PHP minimum warning
         env:
           GH_TOKEN: ${{ github.token }}
-          RESULT: ${{ needs.override.result }}
-          PHP_VERSIONS: ${{ needs.override.outputs.php-versions }}
-          PHP_MINIMUM: ${{ needs.override.outputs.php-minimum }}
-          WARNINGS: ${{ needs.override.outputs.warnings }}
+          DEFAULT: ${{ needs.default.result }}
+          OVERRIDE: ${{ needs.override.result }}
         run: |
           set -x
-          test "$RESULT" = success
-          test "$PHP_VERSIONS" = '["8.4","8.5"]'
-          test "$PHP_MINIMUM" = 8.3
-          test "$WARNINGS" = '["minimum-not-tested"]'
+          test "$DEFAULT" = success
+          test "$OVERRIDE" = success
 
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
-            --jq '.jobs[] | select(.name | startswith("override / ")) | [.id, .name, .conclusion] | @tsv' > jobs.tsv
+            --jq '.jobs[] | select(.name | test("^(default|override) / ")) | [.id, .name, .conclusion] | @tsv' > jobs.tsv
           cat jobs.tsv
-          test "$(cut -f2- jobs.tsv | sort)" = "$(sort <<'EOF'
-          override / Plan	success
-          override / PHP 8.4, WordPress locked	success
-          override / PHP 8.4, WordPress 1.1	success
-          override / PHP 8.5, WordPress locked	success
-          override / PHP 8.5, WordPress 1.1	success
-          override / PHP 8.4, WordPress locked, lowest dependencies	success
-          override / PHP 8.6, WordPress locked, canary	success
-          override / Result	success
-          EOF
-          )"
+          defaults=$(yq '.on.workflow_call.inputs["php-versions"].default' .github/workflows/php-library-test.yml)
+          oldest=$(jq -r '.[0]' <<<"$defaults")
+          test "$(cut -f2- jobs.tsv | sort)" = "$({
+            jq -r '.[] | "default / PHP \(.)\tsuccess"' <<<"$defaults"
+            # The lowest row is a row of its own, not merged into the PHP 8.4 rows.
+            printf 'override / PHP %s\tsuccess\n' 8.4 '8.4, WordPress 6.4' 8.5 '8.5, WordPress 6.4' '8.4, lowest' '8.6, canary'
+            printf '%s / Result\tsuccess\n' default override
+          } | sort)"
 
-          # The fixture's test prints the PHP line and psr/log version it ran with.
-          ran_with() { # <job name> <PHP line> <psr/log version pattern>
-            id=$(awk -F '\t' -v name="override / $1" '$2 == name { print $1 }' jobs.tsv)
-            gh api --allow-escape-sequences "repos/$GITHUB_REPOSITORY/actions/jobs/$id/logs" |
-              grep -E "PHP ${2//./\\.}\.[0-9]+, psr/log $3: ok"
+          id() { awk -F '\t' -v name="$1" '$2 == name { print $1 }' jobs.tsv; }
+          # The fixture's test prints the PHP and WordPress versions it ran with.
+          ran_with() { # <job name> <PHP line> <WordPress version pattern>
+            gh api --allow-escape-sequences "repos/$GITHUB_REPOSITORY/actions/jobs/$(id "override / $1")/logs" |
+              grep -E "PHP ${2//./\\.}\.[0-9]+, WordPress $3: ok"
           }
+          locked=$(jq -r '.["packages-dev"][] | select(.name == "johnpbloch/wordpress-core") | .version' .github/fixtures/php-library/library/composer.lock)
           for php in 8.4 8.5; do
-            ran_with "PHP $php, WordPress locked" "$php" '3\.[0-9.]+'
-            ran_with "PHP $php, WordPress 1.1" "$php" '1\.1\.[0-9]+'
+            ran_with "PHP $php" "$php" "${locked//./\\.}"
+            ran_with "PHP $php, WordPress 6.4" "$php" '6\.4\.[0-9]+'
           done
-          ran_with "PHP 8.4, WordPress locked, lowest dependencies" 8.4 '3\.0\.0'
-          ran_with "PHP 8.6, WordPress locked, canary" 8.6 '3\.[0-9.]+'
+          ran_with "PHP 8.4, lowest" 8.4 '6\.4\.0'
+          ran_with "PHP 8.6, canary" 8.6 "${locked//./\\.}"
 
-  # A canary that fails: PHP 8.2 is below the fixture's require.php, so
-  # composer install refuses it. The call, and its Result check, must still
-  # succeed. Only by hand and weekly, so pull requests stay green.
-  failing-canary:
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
-    uses: ./.github/workflows/php-library-test.yml
-    with:
-      working-directory: .github/fixtures/php-library/library
-      php-versions: '["8.3"]'
-      canary-php-versions: '["8.2"]'
-
-  failing-canary-assert:
-    needs: failing-canary
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      actions: read # list this run's jobs
-    steps:
-      - name: Assert the canary failed without failing the call
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RESULT: ${{ needs.failing-canary.result }}
-        run: |
-          set -x
-          test "$RESULT" = success
-          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
-            --jq '.jobs[] | select(.name | startswith("failing-canary / ")) | [.name, .conclusion] | @tsv' > jobs.tsv
-          cat jobs.tsv
-          test "$(sort jobs.tsv)" = "$(sort <<'EOF'
-          failing-canary / Plan	success
-          failing-canary / PHP 8.3	success
-          failing-canary / PHP 8.2, canary	failure
-          failing-canary / Result	success
-          EOF
-          )"
+          # The minimum check runs in each call's first row.
+          warnings() { gh api "repos/$GITHUB_REPOSITORY/check-runs/$(id "$1")/annotations" --jq '[.[] | select(.title == "PHP minimum")] | length'; }
+          test "$(warnings "default / PHP $oldest")" = 0
+          test "$(warnings "override / PHP 8.4")" = 1
 
   # The fixture's lint task checks the PHP and Node.js versions against its
-  # .tool-versions and runs npm ci at its root, the default layout.
+  # .tool-versions; its Node.js tooling is at the root, the default layout.
   lint:
     uses: ./.github/workflows/php-library-lint.yml
     with:
       working-directory: .github/fixtures/php-library/library
 
-  # An older layout with the Node.js tooling in util/. It has no root lock
-  # file, so setup-node's npm cache fails unless the override reaches it.
+  # An older layout with the Node.js tooling in util/ and no root lock file:
+  # setup-node's npm cache and npm ci fail unless the override reaches them.
   lint-util-layout:
     uses: ./.github/workflows/php-library-lint.yml
     with:

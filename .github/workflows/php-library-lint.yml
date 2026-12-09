@@ -1,31 +1,16 @@
 name: PHP library lint
 
-# Reusable workflow: runs a PHP library's lint task on the PHP and Node.js
+# Reusable workflow: runs a PHP library's CI lint task on the PHP and Node.js
 # versions pinned in its .tool-versions. See "php-library-lint" in the README.
 
 on:
   workflow_call:
     inputs:
-      lint-task:
-        description: The go-task task that runs the linters.
-        type: string
-        default: lint
-      node-dependency-path:
-        description: >
-          The npm lock file whose hash keys the npm cache, relative to
-          working-directory. Empty: no npm cache.
-        type: string
-        default: package-lock.json
-      working-directory:
-        description: >
-          The library's directory (composer.json, Taskfile, .tool-versions),
-          relative to the repository root.
-        type: string
-        default: .
-      timeout-minutes:
-        description: Timeout of the lint job.
-        type: number
-        default: 15
+      lint-task: { type: string, default: "ci:lint" }
+      # The npm lock file, relative to working-directory; npm ci runs next to it.
+      node-dependency-path: { type: string, default: package-lock.json }
+      # For monorepos and this repository's self-test.
+      working-directory: { type: string, default: "." }
 
 permissions:
   contents: read
@@ -34,60 +19,39 @@ jobs:
   lint:
     name: Lint
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.timeout-minutes }}
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: ${{ inputs.working-directory }}
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
 
-      - name: Read .tool-versions
-        id: tools
-        run: |
-          if ! awk '$1 == "php" { found = 1 } END { exit !found }' .tool-versions 2>/dev/null; then
-            echo "::error title=PHP library lint::$PWD/.tool-versions must exist and list php."
-            exit 1
-          fi
-          if awk '$1 == "nodejs" { found = 1 } END { exit !found }' .tool-versions; then
-            echo "nodejs=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      # setup-php takes the minor line only and installs its newest patch.
-      - name: Set up PHP
-        uses: shivammathur/setup-php@v2
+      - uses: shivammathur/setup-php@v2
         with:
           php-version-file: ${{ inputs.working-directory }}/.tool-versions
           coverage: none
           tools: composer
 
-      - name: Set up Node.js
-        if: steps.tools.outputs.nodejs == 'true'
-        uses: actions/setup-node@v7
+      - uses: actions/setup-node@v7
         with:
           node-version-file: ${{ inputs.working-directory }}/.tool-versions
-          cache: ${{ inputs.node-dependency-path != '' && 'npm' || '' }}
-          cache-dependency-path: ${{ inputs.node-dependency-path != '' && format('{0}/{1}', inputs.working-directory, inputs.node-dependency-path) || '' }}
+          cache: npm
+          cache-dependency-path: ${{ inputs.working-directory }}/${{ inputs.node-dependency-path }}
 
-      - name: Set up go-task
-        uses: go-task/setup-task@v2
+      - uses: go-task/setup-task@v2
         with:
           repo-token: ${{ github.token }}
 
-      - name: Restore Composer packages
-        uses: gebruederheitz/actions/composer-cache/restore@v1
+      - uses: gebruederheitz/actions/composer-cache/restore@v1
         with:
-          # Spelled "vendor" for the root, as composer-cache's default: the
-          # path is part of the cache entry's version.
           vendor_path: ${{ inputs.working-directory == '.' && 'vendor' || format('{0}/vendor', inputs.working-directory) }}
+      - run: composer install --no-interaction --no-progress
+      - uses: gebruederheitz/actions/composer-cache/save@v1
 
-      - name: Install PHP dependencies
-        run: composer install --no-interaction --no-progress
+      - env:
+          NODE_DEPENDENCY_PATH: ${{ inputs.node-dependency-path }}
+        run: cd "$(dirname "$NODE_DEPENDENCY_PATH")" && npm ci --no-audit --no-fund
 
-      - name: Save Composer packages
-        uses: gebruederheitz/actions/composer-cache/save@v1
-
-      - name: Run the linters
-        env:
+      - env:
           LINT_TASK: ${{ inputs.lint-task }}
         run: task "$LINT_TASK"

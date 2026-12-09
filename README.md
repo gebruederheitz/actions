@@ -295,125 +295,97 @@ same three steps. The one-step form:
 
 ## Reusable workflows
 
-Whole jobs for the CI of our PHP and WordPress libraries. A composite action can't
-carry a matrix, a strategy or `continue-on-error`, so these are reusable workflows,
-called as a job:
-
-```yaml
-jobs:
-  test:
-    uses: gebruederheitz/actions/.github/workflows/php-library-test.yml@v1
-```
+Whole jobs for the CI of our PHP and WordPress libraries, called as a job. A
+composite action can't carry a matrix or `continue-on-error`.
 
 ### PHP support policy
 
-- **Default list:** `php-library-test` tests every PHP line the PHP project still
-  supports ([active or security support](https://www.php.net/supported-versions.php)).
-  The list is `DEFAULT_PHP_VERSIONS` in
-  [`.github/workflows/php-library-test.yml`](.github/workflows/php-library-test.yml),
-  the single source of truth; this README doesn't repeat it.
-- **Moving on:** a line is dropped up to about a month before its end of life, and a
-  new line is added once it is released. Until then it can run as a canary.
-- **Library minimum:** a library's `require.php` starts at the oldest line of the
-  default list. Raising it is a major release of the library.
-- **Override:** a library may pass its own list with `php-versions`, e.g. to keep
-  testing a line it still supports until its next major release.
-- **The minimum check warns, it never fails.** The workflow reads the lower bound of
-  `require.php` and adds a warning annotation when it differs from the oldest default
-  line, or when the tested lines don't include it. When the default list drops a
-  line, every library is affected at once; failing them all would force a major
-  release of each before anything else could be merged. The warning instead marks
-  the minimum raise as due in the library's next major release.
+`php-library-test` tests every PHP line the PHP project still supports
+([active or security support](https://www.php.net/supported-versions.php)). The
+list is the default of its `php-versions` input in
+[`.github/workflows/php-library-test.yml`](.github/workflows/php-library-test.yml),
+oldest first; a library's `require.php` starts at the oldest line, and raising it
+is a major release of the library.
 
-  The check reads `>=8.3`, `^8.3`, `~8.3`, `>=8.3 <9`, `8.3.*` and alternatives joined
-  with `||`; anything else (`>8.2`, `*`) gets a warning that the minimum couldn't be
-  read, instead of a guess.
-
-To change the default list, edit `DEFAULT_PHP_VERSIONS`. When dropping its oldest
-line, raise `require.php` of the fixture library
+The first row warns (`PHP minimum`), but never fails, when the first version
+number in `require.php` (e.g. `8.3` in `>=8.3` or `^8.3 || ^9.0`) differs from the
+oldest tested line. When the default list drops a line, every library is affected
+at once; the warning marks the raise as due in its next major release. When
+changing the list, keep `require.php` of the fixture library
 ([`.github/fixtures/php-library/library/composer.json`](.github/fixtures/php-library/library/composer.json))
-to the new oldest line in the same pull request; the self-test checks that the two
-match. Release the change as a minor version.
+at its oldest line.
+
+### The CI task contract
+
+Both workflows install the dependencies before they run the library's task, so
+the task needs no install step of its own:
+
+- `php-library-test` runs `composer install`, then adjusts the row: another
+  WordPress version, or the lowest dependencies. Then it runs `task ci:test`.
+- `php-library-lint` runs `composer install` and `npm ci`, then `task ci:lint`.
+
+The task must not undo the row: no `composer update`, no deleting `vendor/`, no
+resetting `composer.json` or `composer.lock`. A `composer install` inside it is
+harmless but redundant: the row's adjustments rewrite `composer.lock`, so the
+install keeps the row's versions.
+
+The tasks default to `ci:test` and `ci:lint`, not `test` and `lint`: CI runs a
+whole matrix, and the task a developer runs locally doesn't have to be the same.
+Define them in the Taskfile, or as a `ci` namespace from an included
+`Taskfile.ci.yaml`.
 
 ### `php-library-test`
 
-One plan job builds the matrix and runs the minimum check, then one job per row,
-then a `Result` job:
+A native matrix of `php-versions` × `wordpress-versions`, plus the `include` rows.
+Each row:
 
-1. checkout, `shivammathur/setup-php` (the row's PHP line, `coverage: none`,
-   `tools: composer`), `go-task/setup-task`;
-2. `composer-cache/restore`, `composer install`, `composer-cache/save` (before any
-   WordPress switch, so the cache always holds the locked packages);
-3. for WordPress versions other than `locked`:
-   `composer require --dev --no-interaction --update-with-all-dependencies` with each
-   of `wordpress-packages` pinned to `<version>.*`;
-4. in the lowest-dependencies row (see below):
-   `composer update --no-interaction --prefer-lowest --with-all-dependencies` on
-   `lowest-packages`;
-5. `task <test-task>`.
+1. checkout, `shivammathur/setup-php` (`coverage: none`, `tools: composer`),
+   `go-task/setup-task`;
+2. `composer-cache/restore`, `composer install`, `composer-cache/save`, so the
+   cache holds the locked packages;
+3. for a WordPress version other than `locked`:
+   `composer update 'johnpbloch/*' --with-all-dependencies --with "johnpbloch/wordpress-core:<version>.*"`;
+   it leaves `composer.json` alone, so the library's `require-dev` constraints must
+   allow each version tested (e.g. `>=6.4`): the axis tests what they claim;
+4. for `"dependencies": "lowest"`: `composer update --prefer-lowest --with-all-dependencies`;
+5. `task ci:test`.
 
-Canary rows run with `continue-on-error`: a failing canary shows as failed in the
-run, but doesn't fail the workflow. They run on the first entry of
-`wordpress-versions` only. A canary that is also a tested line runs as a regular row
-only, and a line listed twice runs once.
+A `Result` job fails when any row other than a canary failed. Require
+`test / Result` (and `lint / Lint`) in branch protection, not the rows: their
+names, e.g. `test / PHP 8.4, WordPress 6.4`, change with the PHP list.
 
-**Lowest dependencies:** with `lowest-packages`, one more row tests the floors in
-`composer.json`: those packages and their dependencies at the lowest versions it
-allows, on the oldest tested PHP line and the first WordPress version.
+| Input                | Default                         | Description                                                                                         |
+|----------------------|---------------------------------|-----------------------------------------------------------------------------------------------------|
+| `php-versions`       | the policy's list               | JSON array of PHP lines as strings (`8.10` as a number reads as `8.1`), oldest first.               |
+| `wordpress-versions` | `'["locked"]'`                  | JSON array of WordPress versions; `locked` keeps `composer.lock`.                                   |
+| `include`            | `'[]'`                          | JSON array of extra rows, see below.                                                                |
+| `test-task`          | `ci:test`                       | The go-task task that runs the tests.                                                               |
+| `working-directory`  | `.`                             | The library's directory, for monorepos and this repository's self-test.                            |
 
-**Required checks:** require `test / Result` (and `lint / Lint`) in branch
-protection, not the rows. Rows are named after their PHP line, e.g.
-`test / PHP 8.4, WordPress 6.4`, and the default list changes them: when it drops a
-line, a required `test / PHP 8.3` would never report again and block every pull
-request. `Result` fails when the plan or any row other than a canary failed.
+`include` adds rows to the matrix:
 
-#### Inputs
+- `{"php": "8.7", "canary": true}`: a canary. It runs with `continue-on-error`, so
+  a failure shows in the run but doesn't fail `Result`.
+- `{"php": "8.3", "dependencies": "lowest"}`: the floors in `composer.json`, every
+  dependency at the lowest version it allows. The matrix has a fixed
+  `dependencies: [locked]` axis, so this entry becomes a row of its own instead of
+  merging into the PHP 8.3 rows.
 
-| Name                  | Default                            | Description                                                                                                      |
-|-----------------------|------------------------------------|------------------------------------------------------------------------------------------------------------------|
-| `php-versions`        | `""` (the default list)            | JSON array of PHP lines as strings, e.g. `'["8.4", "8.5"]'`. Replaces the default list.                         |
-| `canary-php-versions` | `"[]"`                             | JSON array of PHP lines tested without blocking, e.g. `'["8.7"]'`.                                               |
-| `wordpress-versions`  | `'["locked"]'`                     | JSON array of WordPress versions. `locked` keeps `composer.lock`; e.g. `'["locked", "6.4"]'` adds a 6.4 row per PHP line. |
-| `wordpress-packages`  | `'["johnpbloch/wordpress-core"]'`  | JSON array of the packages pinned to the WordPress version, e.g. add `johnpbloch/wordpress` when the library requires it. |
-| `lowest-packages`     | `"[]"`                             | JSON array of packages to test at their lowest allowed versions, e.g. `'["phpunit/phpunit"]'`. `[]`: no such row. |
-| `test-task`           | `test`                             | The go-task task that runs the tests.                                                                            |
-| `working-directory`   | `.`                                | The library's directory (`composer.json`, `Taskfile`), relative to the repository root.                         |
-| `timeout-minutes`     | `30`                               | Timeout of each test job.                                                                                        |
-
-PHP lines must be JSON strings: as a number, `8.10` would read as `8.1`. Malformed
-inputs fail the plan job with an error naming the input.
-
-#### Outputs
-
-| Name           | Description                                                                                                 |
-|----------------|-------------------------------------------------------------------------------------------------------------|
-| `php-versions` | The PHP lines tested (JSON array), without the canaries.                                                    |
-| `php-minimum`  | The line `require.php` starts at, e.g. `8.3`; empty when it couldn't be read.                              |
-| `warnings`     | JSON array of the minimum check's warnings: `minimum-differs-from-default`, `minimum-not-tested`, `minimum-unknown`. |
+Include rows have no WordPress version of their own and keep `composer.lock`'s.
 
 ### `php-library-lint`
 
-Runs `task <lint-task>` on the versions pinned in the library's `.tool-versions`:
-PHP with `shivammathur/setup-php` (`php-version-file`; setup-php takes the minor
-line and installs its newest patch), Node.js with `actions/setup-node`
-(`node-version-file`, npm cache) when `.tool-versions` lists `nodejs`, go-task, and
-`composer install` between `composer-cache/restore` and `composer-cache/save`.
+Runs `task ci:lint` on the PHP and Node.js versions pinned in the library's
+`.tool-versions`, which must list both: `shivammathur/setup-php`
+(`php-version-file`), `actions/setup-node` (`node-version-file`, npm cache),
+go-task, `composer install` between the composer-cache steps, and `npm ci` next to
+the npm lock file.
 
-It uses the raw setup actions rather than `setup-tool-versions`, which doesn't
-offer setup-node's npm cache.
-
-The library needs a `.tool-versions` that lists `php`; without one the job fails
-with an error saying so. When it lists `nodejs`, the `node-dependency-path` file
-must exist, or setup-node fails; pass `""` for a library without an npm lock file.
-
-#### Inputs
-
-| Name                   | Default                  | Description                                                                                  |
-|------------------------|--------------------------|----------------------------------------------------------------------------------------------|
-| `lint-task`            | `lint`                   | The go-task task that runs the linters.                                                      |
-| `node-dependency-path` | `package-lock.json`      | The npm lock file that keys the npm cache, relative to `working-directory`. `""`: no cache. |
-| `working-directory`    | `.`                      | The library's directory (`composer.json`, `Taskfile`, `.tool-versions`).                    |
-| `timeout-minutes`      | `15`                     | Timeout of the lint job.                                                                     |
+| Input                  | Default             | Description                                                                 |
+|------------------------|---------------------|-----------------------------------------------------------------------------|
+| `lint-task`            | `ci:lint`           | The go-task task that runs the linters.                                     |
+| `node-dependency-path` | `package-lock.json` | The npm lock file, relative to `working-directory`; `npm ci` runs next to it. |
+| `working-directory`    | `.`                 | The library's directory, for monorepos and this repository's self-test.    |
 
 ### Usage
 
@@ -442,10 +414,8 @@ jobs:
     uses: gebruederheitz/actions/.github/workflows/php-library-lint.yml@v1
 ```
 
-A WordPress library that tests with
-[wp-test-support](https://github.com/gebruederheitz/wp-test-support), against the
-locked WordPress and its minimum, with the lowest PHPUnit its `composer.json`
-allows, and with the next PHP line as a canary:
+A WordPress library, against the locked WordPress and its minimum, with a
+lowest-dependencies row and the next PHP line as a canary:
 
 ```yaml
 jobs:
@@ -453,52 +423,31 @@ jobs:
     uses: gebruederheitz/actions/.github/workflows/php-library-test.yml@v1
     with:
       wordpress-versions: '["locked", "6.4"]'
-      lowest-packages: '["phpunit/phpunit"]'
-      canary-php-versions: '["8.7"]'
+      include: '[{"php": "8.3", "dependencies": "lowest"}, {"php": "8.7", "canary": true}]'
 
   lint:
     uses: gebruederheitz/actions/.github/workflows/php-library-lint.yml@v1
 ```
 
-Libraries that require `johnpbloch/wordpress` as well as `johnpbloch/wordpress-core`
-pass both in `wordpress-packages`.
-
-The lint workflow expects the Node.js tooling at the repository root. An older
-library that keeps it in `util/` points the npm cache there until it moves:
-
-```yaml
-  lint:
-    uses: gebruederheitz/actions/.github/workflows/php-library-lint.yml@v1
-    with:
-      node-dependency-path: util/package-lock.json
-```
+An older library with its Node.js tooling in `util/` passes
+`node-dependency-path: util/package-lock.json` to the lint workflow.
 
 ### Versions and testing
 
 The workflows are released with the actions (see [Releasing](#releasing)) and
-referenced through the same tags, e.g. `@v1`. They call this repository's
-composite actions at `@v1` as well: a reusable workflow can't refer to an action
-at its own ref.
-
-- **Callers on `@v1` follow the policy without a commit of their own:** each
-  release that changes `DEFAULT_PHP_VERSIONS` adds or removes rows, and their check
-  names, in every library at once. That is the point of the shared list, and why
-  only `test / Result` should be a required check.
-- **Pinning doesn't pin everything:** a caller that pins a workflow to `@vX.Y.Z` or a
-  commit still gets the `composer-cache` actions at the current `@v1`.
+referenced through the same tags, e.g. `@v1`, so callers on `@v1` follow the PHP
+policy without a commit of their own. They call this repository's composite
+actions at `@v1` too: a reusable workflow can't refer to an action at its own ref,
+so pinning a workflow to `@vX.Y.Z` doesn't pin the `composer-cache` actions.
 
 [`.github/workflows/test-php-library-workflows.yml`](.github/workflows/test-php-library-workflows.yml)
-calls both workflows by local path against the fixture libraries in
-[`.github/fixtures/php-library/`](.github/fixtures/php-library/): the default and an
-overridden list, the minimum warnings, the WordPress switch (with a small package
-standing in for WordPress), a lowest-dependencies row, a canary, and the `Result`
-check. The lint workflow runs against the root layout and, with
-`node-dependency-path`, against a library with its Node.js tooling in `util/`. Its `plan` job runs the plan step against a table of `require.php`
-constraints and inputs ([`check-plan.sh`](.github/fixtures/php-library/check-plan.sh)).
-A canary that fails would leave a red check on every pull request, so the call that
-proves a failing canary doesn't block (`failing-canary`) runs only weekly and by
-hand. [`.github/workflows/actionlint.yml`](.github/workflows/actionlint.yml) lints
-every workflow and the fixture scripts; run `task lint` for the same locally.
+calls both workflows against the fixture libraries in
+[`.github/fixtures/php-library/`](.github/fixtures/php-library/): the defaults; an
+overridden PHP list with a WordPress 6.4 axis, a canary and a lowest-dependencies
+row, checking the rows, the versions they ran with and the PHP minimum warning; and
+the lint workflow on the root layout and with the `util/` override.
+[`.github/workflows/actionlint.yml`](.github/workflows/actionlint.yml) lints every
+workflow; run `task lint` for the same locally.
 
 ## Releasing
 
@@ -510,9 +459,7 @@ npm install
 export GITHUB_TOKEN=<a token with repo scope>   # used to publish the GitHub release
 ```
 
-Before a release that touches the reusable workflows, run
-"Test PHP library workflows" by hand (Actions → Run workflow) on `main`, so its
-`failing-canary` jobs run too. Then:
+Then:
 
 ```bash
 task release

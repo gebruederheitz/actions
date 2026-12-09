@@ -14,9 +14,9 @@ if (Greeting::to('world') !== 'Hello, world!') {
     exit(1);
 }
 
-// psr/log stands in for WordPress in the self-test's version switch.
+// The self-test reads this line to check the row's PHP and WordPress versions.
 printf(
-    "PHP %s, psr/log %s: ok\n",
+    "PHP %s, WordPress %s: ok\n",
     PHP_VERSION,
-    InstalledVersions::getPrettyVersion('psr/log'),
+    InstalledVersions::getPrettyVersion('johnpbloch/wordpress-core'),
 );
