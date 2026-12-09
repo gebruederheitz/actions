@@ -1,0 +1,7 @@
+version: "3"
+
+tasks:
+  # As a dependency: the workflow detects it in composer.lock.
+  test:
+    cmds:
+      - ../wp-test-support-stub/check-sqlite-dir.sh

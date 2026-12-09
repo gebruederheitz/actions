@@ -1,0 +1,7 @@
+{
+  "name": "fixture-php-library-util",
+  "private": true,
+  "scripts": {
+    "lint": "node --check ../tests/node-check.js"
+  }
+}

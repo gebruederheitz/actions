@@ -1,0 +1,327 @@
+name: PHP library tests
+
+# Reusable workflow: runs a PHP library's test task on every supported PHP line,
+# optionally crossed with WordPress versions. See "php-library-test" in the
+# README for the inputs, the PHP support policy and caller examples.
+
+on:
+  workflow_call:
+    inputs:
+      php-versions:
+        description: >
+          JSON array of PHP lines to test, e.g. '["8.4", "8.5"]'. Replaces the
+          default list (DEFAULT_PHP_VERSIONS below). Empty: the default list.
+        type: string
+        default: ""
+      canary-php-versions:
+        description: >
+          JSON array of PHP lines to test without blocking, e.g. '["8.7"]'.
+          Their rows run with continue-on-error, on the first WordPress version.
+        type: string
+        default: "[]"
+      wordpress-versions:
+        description: >
+          JSON array of WordPress versions, e.g. '["locked", "6.4"]'. "locked"
+          keeps composer.lock; any other version is required with Composer
+          before the tests.
+        type: string
+        default: '["locked"]'
+      wordpress-packages:
+        description: >
+          JSON array of the Composer packages pinned to the WordPress version in
+          rows other than "locked".
+        type: string
+        default: '["johnpbloch/wordpress-core"]'
+      test-task:
+        description: The go-task task that runs the tests.
+        type: string
+        default: test
+      working-directory:
+        description: >
+          The library's directory (composer.json, Taskfile), relative to the
+          repository root.
+        type: string
+        default: .
+      timeout-minutes:
+        description: Timeout of each test job.
+        type: number
+        default: 30
+    outputs:
+      php-versions:
+        description: The PHP lines tested (JSON array), without the canaries.
+        value: ${{ jobs.plan.outputs.php-versions }}
+      php-minimum:
+        description: >
+          The PHP line require.php in composer.json starts at, e.g. "8.3";
+          empty when it couldn't be read.
+        value: ${{ jobs.plan.outputs.php-minimum }}
+      warnings:
+        description: >
+          JSON array of the minimum check's warnings: "minimum-differs-from-default",
+          "minimum-not-tested", "minimum-unknown". Empty array: none.
+        value: ${{ jobs.plan.outputs.warnings }}
+
+env:
+  # The PHP lines tested by default: every line the PHP project still supports
+  # (https://www.php.net/supported-versions.php), oldest first. A line is
+  # dropped up to about a month before its end of life, and a new one added
+  # once it is released. This is the single source of truth for the policy;
+  # .github/workflows/test-php-library-workflows.yml checks the fixture
+  # library against it.
+  DEFAULT_PHP_VERSIONS: '["8.3", "8.4", "8.5", "8.6"]'
+
+permissions:
+  contents: read
+
+jobs:
+  # Builds the matrix and checks the library's PHP minimum once, so its
+  # warnings appear once rather than on every row.
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      php-versions: ${{ steps.plan.outputs.php-versions }}
+      php-minimum: ${{ steps.plan.outputs.php-minimum }}
+      warnings: ${{ steps.plan.outputs.warnings }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Plan the matrix and check the PHP minimum
+        id: plan
+        env:
+          PHP_VERSIONS: ${{ inputs.php-versions }}
+          CANARY_PHP_VERSIONS: ${{ inputs.canary-php-versions }}
+          WORDPRESS_VERSIONS: ${{ inputs.wordpress-versions }}
+          WORDPRESS_PACKAGES: ${{ inputs.wordpress-packages }}
+          WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        run: |
+          set -euo pipefail
+
+          fail() { echo "::error title=PHP library tests::$1"; exit 1; }
+
+          # A JSON array of "major.minor" strings. Numbers are refused: JSON
+          # reads 8.10 as 8.1.
+          php_lines() { # <input name> <json> <may be empty>
+            jq -e --argjson empty "$3" '
+              type == "array" and ($empty or length > 0)
+              and all(.[]; type == "string" and test("^[0-9]+\\.[0-9]+$"))' <<<"$2" >/dev/null 2>&1 ||
+              fail "$1 must be a JSON array of PHP lines as strings, e.g. '[\"8.4\", \"8.5\"]' (got: $2)."
+          }
+
+          php_lines DEFAULT_PHP_VERSIONS "$DEFAULT_PHP_VERSIONS" false
+          if [ -n "$PHP_VERSIONS" ]; then
+            php_lines php-versions "$PHP_VERSIONS" false
+            versions=$PHP_VERSIONS
+          else
+            versions=$DEFAULT_PHP_VERSIONS
+          fi
+          php_lines canary-php-versions "$CANARY_PHP_VERSIONS" true
+          jq -e 'type == "array" and length > 0
+            and all(.[]; type == "string" and test("^(locked|[0-9]+(\\.[0-9]+)*)$"))' <<<"$WORDPRESS_VERSIONS" >/dev/null 2>&1 ||
+            fail "wordpress-versions must be a JSON array of \"locked\" and version strings, e.g. '[\"locked\", \"6.4\"]' (got: $WORDPRESS_VERSIONS)."
+          jq -e 'type == "array" and length > 0 and all(.[]; type == "string" and test("^[^\\s:]+/[^\\s:]+$"))' <<<"$WORDPRESS_PACKAGES" >/dev/null 2>&1 ||
+            fail "wordpress-packages must be a JSON array of Composer package names (got: $WORDPRESS_PACKAGES)."
+
+          matrix=$(jq -c -n \
+            --argjson php "$versions" \
+            --argjson canary "$CANARY_PHP_VERSIONS" \
+            --argjson wordpress "$WORDPRESS_VERSIONS" '
+            ($wordpress != ["locked"]) as $show_wordpress
+            | [$php[] as $p | $wordpress[] as $w | {php: $p, wordpress: $w, canary: false}]
+              + [$canary[] | {php: ., wordpress: $wordpress[0], canary: true}]
+            | map(. + {label: ("PHP " + .php
+                + (if $show_wordpress then ", WordPress " + .wordpress else "" end)
+                + (if .canary then ", canary" else "" end))})
+            | {include: .}')
+
+          # The minimum check: warnings only. Raising a library's PHP minimum
+          # is a major release, so a default list that moves on must not
+          # fail every library at once.
+          warnings=()
+          warn() { echo "::warning title=PHP minimum::$2"; warnings+=("$1"); }
+
+          oldest() { jq -r '.[]' <<<"$1" | sort -V | head -n 1; }
+          # The lowest PHP line a constraint allows, for the forms in use:
+          # ">=8.3", "^8.3", "~8.3", ">=8.3 <9", "8.3.*", alternatives joined
+          # with "||". Anything else (">8.2", "*", two lower bounds) fails.
+          minor_bound='^(>=|\^|~|==?)?v?([0-9]+)\.([0-9]+)(\.([0-9]+|\*))*$'
+          major_bound='^(>=|\^|~)?v?([0-9]+)(\.\*)?$'
+          upper_bound='^<=?v?[0-9]'
+          lower_bound() {
+            local constraint part first term line best=""
+            constraint=$(sed -E 's/(>=|<=|!=|[<>=^~])[[:space:]]+/\1/g' <<<"$1")
+            while IFS= read -r part; do
+              read -r -a terms <<<"${part//,/ }"
+              [ "${#terms[@]}" -gt 0 ] || return 1
+              first=${terms[0]}
+              if [[ $first =~ $minor_bound ]]; then
+                line="${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
+              elif [[ $first =~ $major_bound ]]; then
+                line="${BASH_REMATCH[2]}.0"
+              else
+                return 1
+              fi
+              for term in "${terms[@]:1}"; do
+                [[ $term =~ $upper_bound ]] || return 1
+              done
+              best=$(printf '%s\n' ${best:+"$best"} "$line" | sort -V | head -n 1)
+            done < <(sed -E 's/[[:space:]]*\|\|?[[:space:]]*/\n/g' <<<"$constraint")
+            [ -n "$best" ] && echo "$best"
+          }
+
+          minimum=""
+          composer_json="$WORKING_DIRECTORY/composer.json"
+          constraint=$(jq -r '.require.php // empty' "$composer_json" 2>/dev/null || true)
+          if [ -z "$constraint" ]; then
+            warn minimum-unknown "$composer_json has no require.php, so the PHP minimum wasn't checked."
+          elif ! minimum=$(lower_bound "$constraint"); then
+            minimum=""
+            warn minimum-unknown "Could not read the PHP minimum from require.php \"$constraint\" in $composer_json, so it wasn't checked. Supported forms: >=8.3, ^8.3, ~8.3, >=8.3 <9."
+          else
+            default_oldest=$(oldest "$DEFAULT_PHP_VERSIONS")
+            if [ "$minimum" != "$default_oldest" ]; then
+              if [ "$(printf '%s\n' "$minimum" "$default_oldest" | sort -V | head -n 1)" = "$minimum" ]; then
+                warn minimum-differs-from-default "require.php allows PHP $minimum, but the support policy's oldest line is PHP $default_oldest. Raise the minimum to $default_oldest in the next major release."
+              else
+                warn minimum-differs-from-default "require.php starts at PHP $minimum, but the support policy still covers PHP $default_oldest."
+              fi
+            fi
+            if ! jq -e --arg line "$minimum" 'index($line) != null' <<<"$versions" >/dev/null; then
+              warn minimum-not-tested "PHP $minimum, the minimum in require.php, is not among the tested lines $(jq -c . <<<"$versions")."
+            fi
+          fi
+
+          {
+            echo "matrix=$matrix"
+            echo "php-versions=$(jq -c . <<<"$versions")"
+            echo "php-minimum=$minimum"
+            echo "warnings=$(jq -c -n '$ARGS.positional' --args -- "${warnings[@]}")"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "| PHP lines | Canaries | WordPress | PHP minimum |"
+            echo "|---|---|---|---|"
+            echo "| $(jq -r 'join(", ")' <<<"$versions") | $(jq -r 'join(", ")' <<<"$CANARY_PHP_VERSIONS") | $(jq -r 'join(", ")' <<<"$WORDPRESS_VERSIONS") | ${minimum:-unknown} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  test:
+    name: ${{ matrix.label }}
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    # A canary may fail without failing the workflow.
+    continue-on-error: ${{ matrix.canary }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up PHP ${{ matrix.php }}
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+          tools: composer
+
+      - name: Set up go-task
+        uses: go-task/setup-task@v2
+        with:
+          repo-token: ${{ github.token }}
+
+      # Saved right after the install and before the WordPress switch, so the
+      # entry always holds the locked packages.
+      - name: Restore Composer packages
+        uses: gebruederheitz/actions/composer-cache/restore@v1
+        with:
+          vendor_path: ${{ inputs.working-directory }}/vendor
+
+      - name: Install PHP dependencies
+        run: composer install --no-interaction --no-progress
+
+      - name: Save Composer packages
+        uses: gebruederheitz/actions/composer-cache/save@v1
+
+      - name: Use WordPress ${{ matrix.wordpress }}
+        if: matrix.wordpress != 'locked'
+        env:
+          WORDPRESS: ${{ matrix.wordpress }}
+          PACKAGES: ${{ inputs.wordpress-packages }}
+        run: |
+          mapfile -t requirements < <(jq -r --arg version "$WORDPRESS" '.[] | "\(.):\($version).*"' <<<"$PACKAGES")
+          composer require --dev --no-interaction --update-with-all-dependencies "${requirements[@]}"
+
+      # gebruederheitz/wp-test-support downloads the SQLite integration on its
+      # first run. When the library uses it (as a dependency, or is the package
+      # itself), the download is cached outside vendor/ and handed to the tests
+      # through WP_TEST_SUPPORT_SQLITE_DIR. That variable must name an
+      # extracted plugin, so the package's own SqliteIntegration class fetches
+      # and verifies the release. The key is the release and checksum it pins.
+      # Any problem here only warns: the tests then download it themselves.
+      - name: Look for wp-test-support
+        id: sqlite
+        run: |
+          package=gebruederheitz/wp-test-support
+          if ! jq -e --arg package "$package" '.name == $package' composer.json >/dev/null 2>&1 &&
+            ! jq -e --arg package "$package" '[(.packages // []), (.["packages-dev"] // [])] | flatten | any(.name == $package)' composer.lock >/dev/null 2>&1; then
+            echo "Not using $package; no SQLite integration cache."
+            exit 0
+          fi
+          # shellcheck disable=SC2016 # PHP code
+          if pin=$(php -r '
+            require "vendor/autoload.php";
+            $class = "Gebruederheitz\\WpTestSupport\\Sqlite\\SqliteIntegration";
+            if (!method_exists($class, "directory") || !defined("$class::VERSION") || !defined("$class::SHA256")) {
+                exit(1);
+            }
+            echo $class::VERSION, "-", $class::SHA256;
+          '); then
+            echo "key=wp-test-support-sqlite-$RUNNER_OS-$pin" >> "$GITHUB_OUTPUT"
+            echo "path=$HOME/.cache/wp-test-support-sqlite" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning title=SQLite integration cache::This version of $package has no SqliteIntegration class with VERSION, SHA256 and directory(); the SQLite integration is not cached."
+          fi
+
+      - name: Restore the SQLite integration
+        id: sqlite-restore
+        if: steps.sqlite.outputs.key != ''
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ steps.sqlite.outputs.path }}
+          key: ${{ steps.sqlite.outputs.key }}
+
+      - name: Provide the SQLite integration
+        id: sqlite-provide
+        if: steps.sqlite.outputs.key != ''
+        env:
+          CACHE_DIRECTORY: ${{ steps.sqlite.outputs.path }}
+        run: |
+          # shellcheck disable=SC2016 # PHP code
+          if directory=$(php -r '
+            require "vendor/autoload.php";
+            echo (new Gebruederheitz\WpTestSupport\Sqlite\SqliteIntegration($argv[1]))->directory();
+          ' -- "$CACHE_DIRECTORY"); then
+            echo "WP_TEST_SUPPORT_SQLITE_DIR=$directory" >> "$GITHUB_ENV"
+            echo "directory=$directory" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning title=SQLite integration cache::Could not provide the SQLite integration in $CACHE_DIRECTORY; the tests download it themselves."
+          fi
+
+      - name: Save the SQLite integration
+        if: steps.sqlite-provide.outputs.directory != '' && steps.sqlite-restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ steps.sqlite.outputs.path }}
+          key: ${{ steps.sqlite.outputs.key }}
+
+      - name: Run the tests
+        env:
+          TEST_TASK: ${{ inputs.test-task }}
+        run: task "$TEST_TASK"

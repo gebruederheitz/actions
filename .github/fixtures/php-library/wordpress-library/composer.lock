@@ -1,0 +1,47 @@
+{
+    "_readme": [
+        "This file locks the dependencies of your project to a known state",
+        "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
+        "This file is @generated automatically"
+    ],
+    "content-hash": "8033c34bb7cfd5c37e37db997e31fee9",
+    "packages": [],
+    "packages-dev": [
+        {
+            "name": "gebruederheitz/wp-test-support",
+            "version": "1.0.0",
+            "dist": {
+                "type": "path",
+                "url": "../wp-test-support-stub",
+                "reference": "0000b402dc9d5b9413ac6b3b03ad6f997ae66e31"
+            },
+            "require": {
+                "php": ">=8.3"
+            },
+            "type": "library",
+            "autoload": {
+                "psr-4": {
+                    "Gebruederheitz\\WpTestSupport\\": "src/"
+                }
+            },
+            "license": [
+                "MIT"
+            ],
+            "description": "Stands in for gebruederheitz/wp-test-support in the self-test: the parts of its API the test workflow's SQLite integration cache uses.",
+            "transport-options": {
+                "symlink": false,
+                "relative": true
+            }
+        }
+    ],
+    "aliases": [],
+    "minimum-stability": "stable",
+    "stability-flags": {},
+    "prefer-stable": false,
+    "prefer-lowest": false,
+    "platform": {
+        "php": ">=8.3"
+    },
+    "platform-dev": {},
+    "plugin-api-version": "2.9.0"
+}

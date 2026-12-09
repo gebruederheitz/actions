@@ -1,0 +1,7 @@
+version: "3"
+
+tasks:
+  # As the root package: the workflow detects it by its name.
+  test:
+    cmds:
+      - ./check-sqlite-dir.sh
