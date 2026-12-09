@@ -45,6 +45,10 @@ jobs:
       - name: Read .tool-versions
         id: tools
         run: |
+          if ! awk '$1 == "php" { found = 1 } END { exit !found }' .tool-versions 2>/dev/null; then
+            echo "::error title=PHP library lint::$PWD/.tool-versions must exist and list php."
+            exit 1
+          fi
           if awk '$1 == "nodejs" { found = 1 } END { exit !found }' .tool-versions; then
             echo "nodejs=true" >> "$GITHUB_OUTPUT"
           fi
@@ -73,7 +77,9 @@ jobs:
       - name: Restore Composer packages
         uses: gebruederheitz/actions/composer-cache/restore@v1
         with:
-          vendor_path: ${{ inputs.working-directory }}/vendor
+          # Spelled "vendor" for the root, as composer-cache's default: the
+          # path is part of the cache entry's version.
+          vendor_path: ${{ inputs.working-directory == '.' && 'vendor' || format('{0}/vendor', inputs.working-directory) }}
 
       - name: Install PHP dependencies
         run: composer install --no-interaction --no-progress

@@ -33,7 +33,7 @@ run() {
     env -i PATH="$PATH" HOME="$HOME" \
       GITHUB_OUTPUT="$work/case/output" GITHUB_STEP_SUMMARY="$work/case/summary" \
       DEFAULT_PHP_VERSIONS="$policy" PHP_VERSIONS="" CANARY_PHP_VERSIONS="[]" \
-      WORDPRESS_VERSIONS='["locked"]' WORDPRESS_PACKAGES='["johnpbloch/wordpress-core"]' \
+      WORDPRESS_VERSIONS='["locked"]' WORDPRESS_PACKAGES='["johnpbloch/wordpress-core"]' LOWEST_PACKAGES='[]' \
       WORKING_DIRECTORY=. "$@" bash -e "$plan" >"$work/case/log" 2>&1
   )
 }
@@ -108,11 +108,25 @@ check "default list output" "$(output php-versions)" '["8.3","8.4","8.5","8.6"]'
 
 run '>=8.3' PHP_VERSIONS='["8.4"]' CANARY_PHP_VERSIONS='["8.7"]' WORDPRESS_VERSIONS='["locked", "6.4"]'
 check "WordPress matrix" "$(output matrix | jq -c '.include')" \
-  '[{"php":"8.4","wordpress":"locked","canary":false,"label":"PHP 8.4, WordPress locked"},{"php":"8.4","wordpress":"6.4","canary":false,"label":"PHP 8.4, WordPress 6.4"},{"php":"8.7","wordpress":"locked","canary":true,"label":"PHP 8.7, WordPress locked, canary"}]'
+  '[{"php":"8.4","wordpress":"locked","canary":false,"lowest":false,"label":"PHP 8.4, WordPress locked"},{"php":"8.4","wordpress":"6.4","canary":false,"lowest":false,"label":"PHP 8.4, WordPress 6.4"},{"php":"8.7","wordpress":"locked","canary":true,"lowest":false,"label":"PHP 8.7, WordPress locked, canary"}]'
 check "overridden list output" "$(output php-versions)" '["8.4"]'
 
 run '>=8.3' CANARY_PHP_VERSIONS='["8.7"]'
 check "canary label" "$(output matrix | jq -c '[.include[] | select(.canary) | .label]')" '["PHP 8.7, canary"]'
+
+# Duplicates run once; a canary that is a tested line runs as a regular row only.
+run '>=8.3' PHP_VERSIONS='["8.4", "8.4", "8.5"]' CANARY_PHP_VERSIONS='["8.5", "8.7", "8.7"]'
+check "distinct lines" "$(output php-versions)" '["8.4","8.5"]'
+check "distinct rows" "$(output matrix | jq -c '[.include[] | .label]')" '["PHP 8.4","PHP 8.5","PHP 8.7, canary"]'
+
+# One lowest-dependencies row, on the oldest tested line (as a version) and
+# the first WordPress version.
+run '>=8.3' PHP_VERSIONS='["8.10", "8.9"]' WORDPRESS_VERSIONS='["locked", "6.4"]' LOWEST_PACKAGES='["phpunit/phpunit"]'
+check "lowest row" "$(output matrix | jq -c '[.include[] | select(.lowest)]')" \
+  '[{"php":"8.9","wordpress":"locked","canary":false,"lowest":true,"label":"PHP 8.9, WordPress locked, lowest dependencies"}]'
+check "rows with a lowest row" "$(output matrix | jq '.include | length')" 5
+run '>=8.3'
+check "no lowest row by default" "$(output matrix | jq '[.include[] | select(.lowest)] | length')" 0
 
 # Malformed inputs fail the plan.
 refused() { # <description> VAR=value ...
@@ -132,6 +146,9 @@ refused "canaries as numbers" CANARY_PHP_VERSIONS='[8.7]'
 refused "an unknown WordPress version" WORDPRESS_VERSIONS='["latest"]'
 refused "an empty WordPress list" WORDPRESS_VERSIONS='[]'
 refused "a WordPress package without vendor" WORDPRESS_PACKAGES='["wordpress"]'
+refused "a WordPress package that reads as an option" WORDPRESS_PACKAGES='["--prefer-lowest/x"]'
+refused "a lowest package that reads as an option" LOWEST_PACKAGES='["-x/y"]'
+refused "lowest packages that aren't JSON" LOWEST_PACKAGES='phpunit/phpunit'
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures check(s) failed."

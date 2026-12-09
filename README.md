@@ -337,7 +337,8 @@ match. Release the change as a minor version.
 
 ### `php-library-test`
 
-One plan job builds the matrix and runs the minimum check, then one job per row:
+One plan job builds the matrix and runs the minimum check, then one job per row,
+then a `Result` job:
 
 1. checkout, `shivammathur/setup-php` (the row's PHP line, `coverage: none`,
    `tools: composer`), `go-task/setup-task`;
@@ -346,15 +347,25 @@ One plan job builds the matrix and runs the minimum check, then one job per row:
 3. for WordPress versions other than `locked`:
    `composer require --dev --no-interaction --update-with-all-dependencies` with each
    of `wordpress-packages` pinned to `<version>.*`;
-4. `task <test-task>`.
+4. in the lowest-dependencies row (see below):
+   `composer update --no-interaction --prefer-lowest --with-all-dependencies` on
+   `lowest-packages`;
+5. `task <test-task>`.
 
 Canary rows run with `continue-on-error`: a failing canary shows as failed in the
 run, but doesn't fail the workflow. They run on the first entry of
-`wordpress-versions` only.
+`wordpress-versions` only. A canary that is also a tested line runs as a regular row
+only, and a line listed twice runs once.
 
-Jobs are named after their row, e.g. `test / PHP 8.4` or, with WordPress versions,
-`test / PHP 8.4, WordPress 6.4`. Required status checks in branch protection use
-these names.
+**Lowest dependencies:** with `lowest-packages`, one more row tests the floors in
+`composer.json`: those packages and their dependencies at the lowest versions it
+allows, on the oldest tested PHP line and the first WordPress version.
+
+**Required checks:** require `test / Result` (and `lint / Lint`) in branch
+protection, not the rows. Rows are named after their PHP line, e.g.
+`test / PHP 8.4, WordPress 6.4`, and the default list changes them: when it drops a
+line, a required `test / PHP 8.3` would never report again and block every pull
+request. `Result` fails when the plan or any row other than a canary failed.
 
 #### Inputs
 
@@ -364,6 +375,7 @@ these names.
 | `canary-php-versions` | `"[]"`                             | JSON array of PHP lines tested without blocking, e.g. `'["8.7"]'`.                                               |
 | `wordpress-versions`  | `'["locked"]'`                     | JSON array of WordPress versions. `locked` keeps `composer.lock`; e.g. `'["locked", "6.4"]'` adds a 6.4 row per PHP line. |
 | `wordpress-packages`  | `'["johnpbloch/wordpress-core"]'`  | JSON array of the packages pinned to the WordPress version, e.g. add `johnpbloch/wordpress` when the library requires it. |
+| `lowest-packages`     | `"[]"`                             | JSON array of packages to test at their lowest allowed versions, e.g. `'["phpunit/phpunit"]'`. `[]`: no such row. |
 | `test-task`           | `test`                             | The go-task task that runs the tests.                                                                            |
 | `working-directory`   | `.`                                | The library's directory (`composer.json`, `Taskfile`), relative to the repository root.                         |
 | `timeout-minutes`     | `30`                               | Timeout of each test job.                                                                                        |
@@ -389,6 +401,10 @@ line and installs its newest patch), Node.js with `actions/setup-node`
 
 It uses the raw setup actions rather than `setup-tool-versions`, which doesn't
 offer setup-node's npm cache.
+
+The library needs a `.tool-versions` that lists `php`; without one the job fails
+with an error saying so. When it lists `nodejs`, the `node-dependency-path` file
+must exist, or setup-node fails; pass `""` for a library without an npm lock file.
 
 #### Inputs
 
@@ -428,7 +444,8 @@ jobs:
 
 A WordPress library that tests with
 [wp-test-support](https://github.com/gebruederheitz/wp-test-support), against the
-locked WordPress and its minimum, and with the next PHP line as a canary:
+locked WordPress and its minimum, with the lowest PHPUnit its `composer.json`
+allows, and with the next PHP line as a canary:
 
 ```yaml
 jobs:
@@ -436,6 +453,7 @@ jobs:
     uses: gebruederheitz/actions/.github/workflows/php-library-test.yml@v1
     with:
       wordpress-versions: '["locked", "6.4"]'
+      lowest-packages: '["phpunit/phpunit"]'
       canary-php-versions: '["8.7"]'
 
   lint:
@@ -452,15 +470,24 @@ referenced through the same tags, e.g. `@v1`. They call this repository's
 composite actions at `@v1` as well: a reusable workflow can't refer to an action
 at its own ref.
 
+- **Callers on `@v1` follow the policy without a commit of their own:** each
+  release that changes `DEFAULT_PHP_VERSIONS` adds or removes rows, and their check
+  names, in every library at once. That is the point of the shared list, and why
+  only `test / Result` should be a required check.
+- **Pinning doesn't pin everything:** a caller that pins a workflow to `@vX.Y.Z` or a
+  commit still gets the `composer-cache` actions at the current `@v1`.
+
 [`.github/workflows/test-php-library-workflows.yml`](.github/workflows/test-php-library-workflows.yml)
-calls both workflows by local path against the fixture libraries in
+calls both workflows by local path against the fixture library in
 [`.github/fixtures/php-library/`](.github/fixtures/php-library/): the default and an
-overridden list, a canary that fails without failing the call, the minimum warnings,
-and the WordPress switch (with a small package standing in for WordPress). Its `plan` job runs the plan step against a
-table of `require.php` constraints and inputs
-([`check-plan.sh`](.github/fixtures/php-library/check-plan.sh)).
-[`.github/workflows/actionlint.yml`](.github/workflows/actionlint.yml) lints every
-workflow; run `task lint` for the same locally.
+overridden list, the minimum warnings, the WordPress switch (with a small package
+standing in for WordPress), a lowest-dependencies row, a canary, and the `Result`
+check. Its `plan` job runs the plan step against a table of `require.php`
+constraints and inputs ([`check-plan.sh`](.github/fixtures/php-library/check-plan.sh)).
+A canary that fails would leave a red check on every pull request, so the call that
+proves a failing canary doesn't block (`failing-canary`) runs only weekly and by
+hand. [`.github/workflows/actionlint.yml`](.github/workflows/actionlint.yml) lints
+every workflow and the fixture scripts; run `task lint` for the same locally.
 
 ## Releasing
 
@@ -472,7 +499,9 @@ npm install
 export GITHUB_TOKEN=<a token with repo scope>   # used to publish the GitHub release
 ```
 
-Then:
+Before a release that touches the reusable workflows, run
+"Test PHP library workflows" by hand (Actions → Run workflow) on `main`, so its
+`failing-canary` jobs run too. Then:
 
 ```bash
 task release

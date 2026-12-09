@@ -1,12 +1,14 @@
 name: actionlint
 
 # Lints every workflow with actionlint, including the shell scripts in their
-# run steps (shellcheck ships with the image). Locally: task lint.
+# run steps, and shellchecks the scripts under .github/fixtures/ with the
+# shellcheck that ships with the same image. Locally: task lint.
 
 on:
   pull_request:
     paths: &paths
       - .github/workflows/**
+      - .github/fixtures/**/*.sh
   push:
     branches: [main]
     paths: *paths
@@ -24,3 +26,8 @@ jobs:
 
       - name: Run actionlint
         run: docker run --rm --volume "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.12 -color
+
+      - name: Run shellcheck on the fixture scripts
+        run: |
+          find .github/fixtures -name '*.sh' -print0 |
+            xargs -0 docker run --rm --volume "$PWD:/repo" --workdir /repo --entrypoint shellcheck rhysd/actionlint:1.7.12

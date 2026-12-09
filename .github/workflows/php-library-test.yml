@@ -32,6 +32,14 @@ on:
           rows other than "locked".
         type: string
         default: '["johnpbloch/wordpress-core"]'
+      lowest-packages:
+        description: >
+          JSON array of Composer packages to test at the lowest versions
+          composer.json allows, e.g. '["phpunit/phpunit"]'. Non-empty: one more
+          row, on the oldest tested PHP line and the first WordPress version,
+          runs composer update --prefer-lowest --with-all-dependencies on them.
+        type: string
+        default: "[]"
       test-task:
         description: The go-task task that runs the tests.
         type: string
@@ -96,6 +104,7 @@ jobs:
           CANARY_PHP_VERSIONS: ${{ inputs.canary-php-versions }}
           WORDPRESS_VERSIONS: ${{ inputs.wordpress-versions }}
           WORDPRESS_PACKAGES: ${{ inputs.wordpress-packages }}
+          LOWEST_PACKAGES: ${{ inputs.lowest-packages }}
           WORKING_DIRECTORY: ${{ inputs.working-directory }}
         run: |
           set -euo pipefail
@@ -122,18 +131,42 @@ jobs:
           jq -e 'type == "array" and length > 0
             and all(.[]; type == "string" and test("^(locked|[0-9]+(\\.[0-9]+)*)$"))' <<<"$WORDPRESS_VERSIONS" >/dev/null 2>&1 ||
             fail "wordpress-versions must be a JSON array of \"locked\" and version strings, e.g. '[\"locked\", \"6.4\"]' (got: $WORDPRESS_VERSIONS)."
-          jq -e 'type == "array" and length > 0 and all(.[]; type == "string" and test("^[^\\s:]+/[^\\s:]+$"))' <<<"$WORDPRESS_PACKAGES" >/dev/null 2>&1 ||
-            fail "wordpress-packages must be a JSON array of Composer package names (got: $WORDPRESS_PACKAGES)."
+          # Package names start with a letter or digit, so none reaches
+          # Composer as an option.
+          packages() { # <input name> <json> <may be empty>
+            jq -e --argjson empty "$3" '
+              type == "array" and ($empty or length > 0)
+              and all(.[]; type == "string" and test("^[a-z0-9][^\\s:]*/[^\\s:]+$"))' <<<"$2" >/dev/null 2>&1 ||
+              fail "$1 must be a JSON array of Composer package names (got: $2)."
+          }
+          packages wordpress-packages "$WORDPRESS_PACKAGES" false
+          packages lowest-packages "$LOWEST_PACKAGES" true
+
+          # Each line once, in the order given. A canary that is also a tested
+          # line is dropped rather than refused: the default list may take it
+          # up in a release, without a commit on the caller's side.
+          # shellcheck disable=SC2016 # jq code
+          distinct='reduce .[] as $line ([]; if any(.[]; . == $line) then . else . + [$line] end)'
+          versions=$(jq -c "$distinct" <<<"$versions")
+          canaries=$(jq -c --argjson tested "$versions" "$distinct | map(select(. as \$line | any(\$tested[]; . == \$line) | not))" <<<"$CANARY_PHP_VERSIONS")
+          if [ "$canaries" != "$(jq -c "$distinct" <<<"$CANARY_PHP_VERSIONS")" ]; then
+            echo "::notice title=PHP library tests::Canary lines that are tested anyway run as regular rows only: $(jq -c . <<<"$CANARY_PHP_VERSIONS") minus $(jq -c . <<<"$versions")."
+          fi
+          oldest_tested=$(jq -r '.[]' <<<"$versions" | sort -V | head -n 1)
 
           matrix=$(jq -c -n \
             --argjson php "$versions" \
-            --argjson canary "$CANARY_PHP_VERSIONS" \
-            --argjson wordpress "$WORDPRESS_VERSIONS" '
+            --argjson canary "$canaries" \
+            --argjson wordpress "$WORDPRESS_VERSIONS" \
+            --argjson lowest "$LOWEST_PACKAGES" \
+            --arg oldest "$oldest_tested" '
             ($wordpress != ["locked"]) as $show_wordpress
-            | [$php[] as $p | $wordpress[] as $w | {php: $p, wordpress: $w, canary: false}]
-              + [$canary[] | {php: ., wordpress: $wordpress[0], canary: true}]
+            | [$php[] as $p | $wordpress[] as $w | {php: $p, wordpress: $w, canary: false, lowest: false}]
+              + (if $lowest == [] then [] else [{php: $oldest, wordpress: $wordpress[0], canary: false, lowest: true}] end)
+              + [$canary[] | {php: ., wordpress: $wordpress[0], canary: true, lowest: false}]
             | map(. + {label: ("PHP " + .php
                 + (if $show_wordpress then ", WordPress " + .wordpress else "" end)
+                + (if .lowest then ", lowest dependencies" else "" end)
                 + (if .canary then ", canary" else "" end))})
             | {include: .}')
 
@@ -204,7 +237,7 @@ jobs:
           {
             echo "| PHP lines | Canaries | WordPress | PHP minimum |"
             echo "|---|---|---|---|"
-            echo "| $(jq -r 'join(", ")' <<<"$versions") | $(jq -r 'join(", ")' <<<"$CANARY_PHP_VERSIONS") | $(jq -r 'join(", ")' <<<"$WORDPRESS_VERSIONS") | ${minimum:-unknown} |"
+            echo "| $(jq -r 'join(", ")' <<<"$versions") | $(jq -r 'join(", ")' <<<"$canaries") | $(jq -r 'join(", ")' <<<"$WORDPRESS_VERSIONS") | ${minimum:-unknown} |"
           } >> "$GITHUB_STEP_SUMMARY"
 
   test:
@@ -241,7 +274,9 @@ jobs:
       - name: Restore Composer packages
         uses: gebruederheitz/actions/composer-cache/restore@v1
         with:
-          vendor_path: ${{ inputs.working-directory }}/vendor
+          # Spelled "vendor" for the root, as composer-cache's default: the
+          # path is part of the cache entry's version.
+          vendor_path: ${{ inputs.working-directory == '.' && 'vendor' || format('{0}/vendor', inputs.working-directory) }}
 
       - name: Install PHP dependencies
         run: composer install --no-interaction --no-progress
@@ -256,9 +291,38 @@ jobs:
           PACKAGES: ${{ inputs.wordpress-packages }}
         run: |
           mapfile -t requirements < <(jq -r --arg version "$WORDPRESS" '.[] | "\(.):\($version).*"' <<<"$PACKAGES")
-          composer require --dev --no-interaction --update-with-all-dependencies "${requirements[@]}"
+          composer require --dev --no-interaction --update-with-all-dependencies -- "${requirements[@]}"
+
+      # The floors in composer.json: the listed packages and their
+      # dependencies at the lowest versions it allows.
+      - name: Use the lowest dependencies
+        if: matrix.lowest
+        env:
+          PACKAGES: ${{ inputs.lowest-packages }}
+        run: |
+          mapfile -t packages < <(jq -r '.[]' <<<"$PACKAGES")
+          composer update --no-interaction --prefer-lowest --with-all-dependencies -- "${packages[@]}"
 
       - name: Run the tests
         env:
           TEST_TASK: ${{ inputs.test-task }}
         run: task "$TEST_TASK"
+
+  # The one check to require in branch protection: its name doesn't change
+  # when the PHP lines do. Canary rows can't fail it, since their
+  # continue-on-error keeps needs.test.result at success.
+  result:
+    name: Result
+    needs: [plan, test]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the plan and every row but the canaries
+        env:
+          PLAN: ${{ needs.plan.result }}
+          TEST: ${{ needs.test.result }}
+        run: |
+          echo "Plan: $PLAN, test rows: $TEST"
+          test "$PLAN" = success
+          test "$TEST" = success
