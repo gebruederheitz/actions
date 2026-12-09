@@ -124,7 +124,7 @@ jobs:
               # The fixture's test prints the psr/log version it ran with.
               gh api --allow-escape-sequences "repos/$GITHUB_REPOSITORY/actions/jobs/$id/logs" > job.log
               if [ "$version" = locked ]; then pattern='psr/log 3\.'; else pattern='psr/log 1\.1\.'; fi
-              grep -E "PHP ${php}\.[0-9]+, ${pattern}[0-9]+: ok" job.log
+              grep -E "PHP ${php}\.[0-9]+, ${pattern}[0-9.]+: ok" job.log
             done
           done
 
