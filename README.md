@@ -1,7 +1,9 @@
 # Shared GitHub Actions
 
-Reusable composite actions shared across our projects. Reference them from a
-workflow with `uses: gebruederheitz/actions/<action>@<ref>`.
+Reusable composite actions and workflows shared across our projects. Reference an
+action from a step with `uses: gebruederheitz/actions/<action>@<ref>`, and a
+[reusable workflow](#reusable-workflows) from a job with
+`uses: gebruederheitz/actions/.github/workflows/<workflow>.yml@<ref>`.
 
 ## Actions
 
@@ -291,6 +293,197 @@ same three steps. The one-step form:
 - run: composer install
 ```
 
+## Reusable workflows
+
+Whole jobs for the CI of our PHP and WordPress libraries. A composite action can't
+carry a matrix, a strategy or `continue-on-error`, so these are reusable workflows,
+called as a job:
+
+```yaml
+jobs:
+  test:
+    uses: gebruederheitz/actions/.github/workflows/php-library-test.yml@v1
+```
+
+### PHP support policy
+
+- **Default list:** `php-library-test` tests every PHP line the PHP project still
+  supports ([active or security support](https://www.php.net/supported-versions.php)).
+  The list is `DEFAULT_PHP_VERSIONS` in
+  [`.github/workflows/php-library-test.yml`](.github/workflows/php-library-test.yml),
+  the single source of truth; this README doesn't repeat it.
+- **Moving on:** a line is dropped up to about a month before its end of life, and a
+  new line is added once it is released. Until then it can run as a canary.
+- **Library minimum:** a library's `require.php` starts at the oldest line of the
+  default list. Raising it is a major release of the library.
+- **Override:** a library may pass its own list with `php-versions`, e.g. to keep
+  testing a line it still supports until its next major release.
+- **The minimum check warns, it never fails.** The workflow reads the lower bound of
+  `require.php` and adds a warning annotation when it differs from the oldest default
+  line, or when the tested lines don't include it. When the default list drops a
+  line, every library is affected at once; failing them all would force a major
+  release of each before anything else could be merged. The warning instead marks
+  the minimum raise as due in the library's next major release.
+
+  The check reads `>=8.3`, `^8.3`, `~8.3`, `>=8.3 <9`, `8.3.*` and alternatives joined
+  with `||`; anything else (`>8.2`, `*`) gets a warning that the minimum couldn't be
+  read, instead of a guess.
+
+To change the default list, edit `DEFAULT_PHP_VERSIONS`. When dropping its oldest
+line, raise `require.php` of the fixture library
+([`.github/fixtures/php-library/library/composer.json`](.github/fixtures/php-library/library/composer.json))
+to the new oldest line in the same pull request; the self-test checks that the two
+match. Release the change as a minor version.
+
+### `php-library-test`
+
+One plan job builds the matrix and runs the minimum check, then one job per row:
+
+1. checkout, `shivammathur/setup-php` (the row's PHP line, `coverage: none`,
+   `tools: composer`), `go-task/setup-task`;
+2. `composer-cache/restore`, `composer install`, `composer-cache/save` (before any
+   WordPress switch, so the cache always holds the locked packages);
+3. for WordPress versions other than `locked`:
+   `composer require --dev --no-interaction --update-with-all-dependencies` with each
+   of `wordpress-packages` pinned to `<version>.*`;
+4. the SQLite integration cache, when the library uses
+   [wp-test-support](https://github.com/gebruederheitz/wp-test-support) (see below);
+5. `task <test-task>`.
+
+Canary rows run with `continue-on-error`: a failing canary shows as failed in the
+run, but doesn't fail the workflow. They run on the first entry of
+`wordpress-versions` only.
+
+Jobs are named after their row, e.g. `test / PHP 8.4` or, with WordPress versions,
+`test / PHP 8.4, WordPress 6.4`. Required status checks in branch protection use
+these names.
+
+#### SQLite integration cache
+
+wp-test-support downloads WordPress's SQLite integration on its first run. The
+workflow detects the package without an input, by the library's `composer.lock` (or
+its own name, for wp-test-support itself), because it applies to every library that
+uses the package and costs nothing for the others. When found, it
+
+- reads the release and checksum the installed package pins
+  (`SqliteIntegration::VERSION` and `SHA256`) as the cache key;
+- restores `~/.cache/wp-test-support-sqlite`, outside `vendor/`;
+- calls the package's own `SqliteIntegration::directory()` with that directory, which
+  downloads and verifies the release on a miss, and saves the cache right away;
+- sets `WP_TEST_SUPPORT_SQLITE_DIR` for the tests to the extracted plugin.
+
+`WP_TEST_SUPPORT_SQLITE_DIR` names an extracted plugin, not a cache directory, which
+is why the package itself fills it. If any of this fails, for instance because a
+version of the package has no such class, the step warns and leaves the variable
+unset: the tests then download the integration themselves.
+
+#### Inputs
+
+| Name                  | Default                            | Description                                                                                                      |
+|-----------------------|------------------------------------|------------------------------------------------------------------------------------------------------------------|
+| `php-versions`        | `""` (the default list)            | JSON array of PHP lines as strings, e.g. `'["8.4", "8.5"]'`. Replaces the default list.                         |
+| `canary-php-versions` | `"[]"`                             | JSON array of PHP lines tested without blocking, e.g. `'["8.7"]'`.                                               |
+| `wordpress-versions`  | `'["locked"]'`                     | JSON array of WordPress versions. `locked` keeps `composer.lock`; e.g. `'["locked", "6.4"]'` adds a 6.4 row per PHP line. |
+| `wordpress-packages`  | `'["johnpbloch/wordpress-core"]'`  | JSON array of the packages pinned to the WordPress version, e.g. add `johnpbloch/wordpress` when the library requires it. |
+| `test-task`           | `test`                             | The go-task task that runs the tests.                                                                            |
+| `working-directory`   | `.`                                | The library's directory (`composer.json`, `Taskfile`), relative to the repository root.                         |
+| `timeout-minutes`     | `30`                               | Timeout of each test job.                                                                                        |
+
+PHP lines must be JSON strings: as a number, `8.10` would read as `8.1`. Malformed
+inputs fail the plan job with an error naming the input.
+
+#### Outputs
+
+| Name           | Description                                                                                                 |
+|----------------|-------------------------------------------------------------------------------------------------------------|
+| `php-versions` | The PHP lines tested (JSON array), without the canaries.                                                    |
+| `php-minimum`  | The line `require.php` starts at, e.g. `8.3`; empty when it couldn't be read.                              |
+| `warnings`     | JSON array of the minimum check's warnings: `minimum-differs-from-default`, `minimum-not-tested`, `minimum-unknown`. |
+
+### `php-library-lint`
+
+Runs `task <lint-task>` on the versions pinned in the library's `.tool-versions`:
+PHP with `shivammathur/setup-php` (`php-version-file`; setup-php takes the minor
+line and installs its newest patch), Node.js with `actions/setup-node`
+(`node-version-file`, npm cache) when `.tool-versions` lists `nodejs`, go-task, and
+`composer install` between `composer-cache/restore` and `composer-cache/save`.
+
+It uses the raw setup actions rather than `setup-tool-versions`, which doesn't
+offer setup-node's npm cache.
+
+#### Inputs
+
+| Name                   | Default                  | Description                                                                                  |
+|------------------------|--------------------------|----------------------------------------------------------------------------------------------|
+| `lint-task`            | `lint`                   | The go-task task that runs the linters.                                                      |
+| `node-dependency-path` | `util/package-lock.json` | The npm lock file that keys the npm cache, relative to `working-directory`. `""`: no cache. |
+| `working-directory`    | `.`                      | The library's directory (`composer.json`, `Taskfile`, `.tool-versions`).                    |
+| `timeout-minutes`      | `15`                     | Timeout of the lint job.                                                                     |
+
+### Usage
+
+A PHP library:
+
+```yaml
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    uses: gebruederheitz/actions/.github/workflows/php-library-test.yml@v1
+
+  lint:
+    uses: gebruederheitz/actions/.github/workflows/php-library-lint.yml@v1
+```
+
+A WordPress library that tests with wp-test-support, against the locked WordPress
+and its minimum, and with the next PHP line as a canary:
+
+```yaml
+jobs:
+  test:
+    uses: gebruederheitz/actions/.github/workflows/php-library-test.yml@v1
+    with:
+      wordpress-versions: '["locked", "6.4"]'
+      canary-php-versions: '["8.7"]'
+
+  lint:
+    uses: gebruederheitz/actions/.github/workflows/php-library-lint.yml@v1
+```
+
+The SQLite integration cache needs no input. Libraries that require
+`johnpbloch/wordpress` as well as `johnpbloch/wordpress-core` pass both in
+`wordpress-packages`.
+
+### Versions and testing
+
+The workflows are released with the actions (see [Releasing](#releasing)) and
+referenced through the same tags, e.g. `@v1`. They call this repository's
+composite actions at `@v1` as well: a reusable workflow can't refer to an action
+at its own ref.
+
+[`.github/workflows/test-php-library-workflows.yml`](.github/workflows/test-php-library-workflows.yml)
+calls both workflows by local path against the fixture libraries in
+[`.github/fixtures/php-library/`](.github/fixtures/php-library/): the default and an
+overridden list, a canary that fails without failing the call, the minimum warnings,
+the WordPress switch (with a small package standing in for WordPress), and the SQLite
+cache with a stub of wp-test-support. Its `plan` job runs the plan step against a
+table of `require.php` constraints and inputs
+([`check-plan.sh`](.github/fixtures/php-library/check-plan.sh)).
+[`.github/workflows/actionlint.yml`](.github/workflows/actionlint.yml) lints every
+workflow; run `task lint` for the same locally.
+
 ## Releasing
 
 Releases are cut locally with [release-it](https://github.com/release-it/release-it)
@@ -311,6 +504,7 @@ This prompts for the next semantic version (based on the current one), creates a
 pushes the `vX.Y.Z` tag, publishes a GitHub release, and force-moves the floating
 major tag (e.g. `v1`) to the new release so consumers pinned to `@v1` pick it up.
 
-> Consumers pin to the major tag, e.g. `uses: gebruederheitz/actions/cached-asdf@v1`.
+> Consumers pin to the major tag, e.g. `uses: gebruederheitz/actions/cached-asdf@v1`
+> or `uses: gebruederheitz/actions/.github/workflows/php-library-test.yml@v1`.
 > If moving the major tag ever fails after a release, re-run it manually:
 > `task major-tag TAG=v1.2.0`.
