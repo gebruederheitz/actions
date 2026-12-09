@@ -1,0 +1,8 @@
+{
+    "name": "fixture/util-layout",
+    "description": "An older library layout: Node.js tooling in util/ instead of the repository root.",
+    "license": "MIT",
+    "require": {
+        "php": ">=8.3"
+    }
+}

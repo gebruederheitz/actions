@@ -1,0 +1,10 @@
+version: "3"
+
+tasks:
+  # There is no package-lock.json at the root, so the lint workflow only gets
+  # here when node-dependency-path points at util/.
+  lint:
+    desc: Lint the fixture
+    cmds:
+      - test ! -e package-lock.json
+      - cd util && npm ci && npm run lint

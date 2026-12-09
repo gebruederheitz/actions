@@ -197,8 +197,16 @@ jobs:
           )"
 
   # The fixture's lint task checks the PHP and Node.js versions against its
-  # .tool-versions and runs npm ci in util/.
+  # .tool-versions and runs npm ci at its root, the default layout.
   lint:
     uses: ./.github/workflows/php-library-lint.yml
     with:
       working-directory: .github/fixtures/php-library/library
+
+  # An older layout with the Node.js tooling in util/. It has no root lock
+  # file, so setup-node's npm cache fails unless the override reaches it.
+  lint-util-layout:
+    uses: ./.github/workflows/php-library-lint.yml
+    with:
+      working-directory: .github/fixtures/php-library/util-layout
+      node-dependency-path: util/package-lock.json

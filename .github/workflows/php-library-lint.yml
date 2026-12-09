@@ -15,7 +15,7 @@ on:
           The npm lock file whose hash keys the npm cache, relative to
           working-directory. Empty: no npm cache.
         type: string
-        default: util/package-lock.json
+        default: package-lock.json
       working-directory:
         description: >
           The library's directory (composer.json, Taskfile, .tool-versions),

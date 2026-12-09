@@ -411,7 +411,7 @@ must exist, or setup-node fails; pass `""` for a library without an npm lock fil
 | Name                   | Default                  | Description                                                                                  |
 |------------------------|--------------------------|----------------------------------------------------------------------------------------------|
 | `lint-task`            | `lint`                   | The go-task task that runs the linters.                                                      |
-| `node-dependency-path` | `util/package-lock.json` | The npm lock file that keys the npm cache, relative to `working-directory`. `""`: no cache. |
+| `node-dependency-path` | `package-lock.json`      | The npm lock file that keys the npm cache, relative to `working-directory`. `""`: no cache. |
 | `working-directory`    | `.`                      | The library's directory (`composer.json`, `Taskfile`, `.tool-versions`).                    |
 | `timeout-minutes`      | `15`                     | Timeout of the lint job.                                                                     |
 
@@ -463,6 +463,16 @@ jobs:
 Libraries that require `johnpbloch/wordpress` as well as `johnpbloch/wordpress-core`
 pass both in `wordpress-packages`.
 
+The lint workflow expects the Node.js tooling at the repository root. An older
+library that keeps it in `util/` points the npm cache there until it moves:
+
+```yaml
+  lint:
+    uses: gebruederheitz/actions/.github/workflows/php-library-lint.yml@v1
+    with:
+      node-dependency-path: util/package-lock.json
+```
+
 ### Versions and testing
 
 The workflows are released with the actions (see [Releasing](#releasing)) and
@@ -478,11 +488,12 @@ at its own ref.
   commit still gets the `composer-cache` actions at the current `@v1`.
 
 [`.github/workflows/test-php-library-workflows.yml`](.github/workflows/test-php-library-workflows.yml)
-calls both workflows by local path against the fixture library in
+calls both workflows by local path against the fixture libraries in
 [`.github/fixtures/php-library/`](.github/fixtures/php-library/): the default and an
 overridden list, the minimum warnings, the WordPress switch (with a small package
 standing in for WordPress), a lowest-dependencies row, a canary, and the `Result`
-check. Its `plan` job runs the plan step against a table of `require.php`
+check. The lint workflow runs against the root layout and, with
+`node-dependency-path`, against a library with its Node.js tooling in `util/`. Its `plan` job runs the plan step against a table of `require.php`
 constraints and inputs ([`check-plan.sh`](.github/fixtures/php-library/check-plan.sh)).
 A canary that fails would leave a red check on every pull request, so the call that
 proves a failing canary doesn't block (`failing-canary`) runs only weekly and by
