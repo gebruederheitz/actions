@@ -12,7 +12,9 @@ inputs:
   tool-versions-path:
     description: >
       Path to the .tool-versions file inspected to decide whether build-time
-      dependencies (e.g. for PHP) are required.
+      dependencies (e.g. for PHP) are required. Only that check uses it: the
+      languages are always installed from the .tool-versions file in the
+      working directory (the repository root).
     required: false
     default: .tool-versions
   repo-token:
@@ -88,7 +90,6 @@ runs:
       uses: asdf-vm/actions/install@v4
       with:
         asdf_version: '${{ inputs.asdf-version }}'
-        tool_versions_path: '${{ inputs.tool-versions-path }}'
     - name: Save asdf cache
       if: steps.asdf-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@v6

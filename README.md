@@ -216,7 +216,7 @@ The list is exactly php-build's, with nothing added or removed:
 | Name                 | Default          | Description                                                                                     |
 |----------------------|------------------|-------------------------------------------------------------------------------------------------|
 | `setup-task`         | `"false"`        | Set to `"true"` to install go-task.                                                             |
-| `tool-versions-path` | `.tool-versions` | Path to the `.tool-versions` file inspected to decide whether PHP build-time deps are required. |
+| `tool-versions-path` | `.tool-versions` | Path to the `.tool-versions` file inspected to decide whether PHP build-time deps are required. Languages are always installed from the root `.tool-versions`. |
 | `asdf-version`       | `latest `        | The version of asdf to install. Defaults to the latest stable version.                                |
 
 #### Outputs
